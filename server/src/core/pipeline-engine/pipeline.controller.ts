@@ -1,6 +1,5 @@
 import {PlanConflict} from './deployment-plan'
-import { readJournal } from './rollback-journal'
-import { creationRollback, canRemoveCreatedLinks, canRemoveCreatedGroups, isCreatedGroupJournal } from './first-deployment-rollback'
+import { creationRollback, canRemoveCreatedLinks, canRemoveCreatedGroups, matchesRemovedObject } from './first-deployment-rollback'
 import { RecoveryConflict } from './deployment-recovery'
 import { canvasSearch } from './queue-filters'
 import { FastifyRequest, FastifyReply } from 'fastify'
@@ -696,7 +695,7 @@ export const pipelineController = {
           const incident = await tx.driftRecord.findFirst({
             where: { id: request.params.driftId, customerId: tenantId, isResolved: false },
           })
-          if (!incident?.canvasId || !incident.componentId || incident.configTypeId !== 'groups') return null
+          if (!incident?.canvasId || !incident.componentId) return null
           const scope = { customerId: tenantId, canvasId: incident.canvasId, environmentId: incident.environmentId }
           const latest = await tx.deployment.findFirst({
             where: scope, orderBy: [{ startedAt: 'desc' }, { id: 'desc' }],
@@ -708,7 +707,7 @@ export const pipelineController = {
             include: { canvas: { select: { entityType: true } } },
           })
           if (!source?.completedAt || source.completedAt > incident.detectedAt ||
-              !isCreatedGroupJournal(source) || !readJournal(source.rollbackData)?.steps.some(step => step.componentId === incident.componentId)) return null
+              !matchesRemovedObject(source, incident)) return null
           const resolvedAt = new Date()
           const changed = await tx.driftRecord.updateMany({
             where: { id: incident.id, customerId: tenantId, isResolved: false, detectedAt: incident.detectedAt },

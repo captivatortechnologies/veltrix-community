@@ -147,6 +147,14 @@ describe('formatUtils', () => {
   });
 
   describe('getDeployStateColorClasses', () => {
+    it('uses the success palette for deployed events and states, keeping failures distinct', () => {
+      const deployed = getDeployStateColorClasses('deployed');
+      expect(deployed).toContain('bg-green-100 text-green-800');
+      expect(deployed).toContain('dark:bg-green-900/30 dark:text-green-300');
+      expect(getActionColorClasses('DEPLOYED')).toBe(deployed);
+      expect(getDeployStateColorClasses('failed')).not.toBe(deployed);
+    });
+
     it('should return color classes for each state', () => {
       const states: DeployState[] = [
         'pending_approval',

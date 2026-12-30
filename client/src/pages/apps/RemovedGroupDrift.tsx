@@ -22,7 +22,7 @@ export function RemovedGroupDrift({ id, records, canWrite, refresh, children }: 
       await pipelineApi.resolveDrift(record.id, 'rolled_back')
       await refresh()
     } catch {
-      setError('Could not match this incident to a completed removal. Check deployment history before trying again.')
+      setError('Could not match this incident to a completed rollback. Check deployment history before trying again.')
     } finally { setBusy(false) }
   }
   return <div className="space-y-4 text-sm text-content-primary">
@@ -30,7 +30,9 @@ export function RemovedGroupDrift({ id, records, canWrite, refresh, children }: 
     <p>There is no active deployment to compare. Earlier drift remains in Activity.</p>
     {records.map(record => <div key={record.id} className="space-y-2 rounded-xl border border-border p-3">
       <p>{record.environment?.name} · Detected {new Date(record.detectedAt).toLocaleString()}</p>
-      <p>{record.isResolved ? 'Closed after rollback' : 'This incident predates the rollback. Verify the group is gone before closing it.'}</p>
+      <p>{record.isResolved
+        ? record.resolvedAction === 'rolled_back' ? 'Closed after rollback' : 'Resolved'
+        : 'Verify the restored state before closing this incident.'}</p>
       {!record.isResolved && canWrite && <button type="button" className={control} disabled={busy}
         onClick={() => void close(record)}>Close after rollback</button>}
     </div>)}

@@ -181,11 +181,11 @@ export const actionColors: ActionColorMap = {
     icon: 'text-orange-600 dark:text-orange-400',
   },
   DEPLOYED: {
-    bg: 'bg-purple-100',
-    text: 'text-purple-800',
-    darkBg: 'dark:bg-purple-900/30',
-    darkText: 'dark:text-purple-300',
-    icon: 'text-purple-600 dark:text-purple-400',
+    bg: 'bg-green-100',
+    text: 'text-green-800',
+    darkBg: 'dark:bg-green-900/30',
+    darkText: 'dark:text-green-300',
+    icon: 'text-green-600 dark:text-green-400',
   },
   REVERTED: {
     bg: 'bg-yellow-100',
@@ -235,13 +235,7 @@ export const deployStateColors: DeployStateColorMap = {
     darkText: 'dark:text-red-300',
     icon: 'text-red-600 dark:text-red-400',
   },
-  deployed: {
-    bg: 'bg-blue-100',
-    text: 'text-blue-800',
-    darkBg: 'dark:bg-blue-900/30',
-    darkText: 'dark:text-blue-300',
-    icon: 'text-blue-600 dark:text-blue-400',
-  },
+  deployed: actionColors.DEPLOYED,
   draft: {
     bg: 'bg-gray-100',
     text: 'text-gray-800',

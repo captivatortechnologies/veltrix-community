@@ -296,7 +296,12 @@ export const ConfigDetailsModal: React.FC<ConfigDetailsModalProps> = ({
       key: 'drift',
       label: driftTabLabel,
       content: (
-        config.status === 'ROLLED_BACK' && config.toolType === 'okta-identity' && config.entityType === 'groups' ? (
+        config.status === 'ROLLED_BACK' && (
+          (config.toolType === 'okta-identity' && config.entityType === 'groups') ||
+          (config.toolType === 'auth0' && ['roles', 'organizations', 'connections', 'clients', 'resource-servers',
+            'actions', 'client-grants', 'custom-domains', 'branding', 'users', 'enterprise-groups', 'user-roles',
+            'user-permissions', 'organization-members', 'organization-member-roles'].includes(config.entityType))
+        ) ? (
           <RemovedGroupDrift id={config.id} records={drift.records} refresh={drift.refresh}
             canWrite={hasPermission('configuration-canvas', 'write')}>
             {driftPanel}

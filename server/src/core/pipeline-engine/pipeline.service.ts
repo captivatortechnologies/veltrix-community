@@ -1,7 +1,7 @@
 import { resolveAppCredential } from '../../module/okta-connector/renewal'
 import { PlanConflict, reviewPromotion } from './deployment-plan'
 import { resolveReferences, guardRemoval } from './relationships'
-import { creationRollback, canRemoveCreatedLinks, canRemoveCreatedGroups } from './first-deployment-rollback'
+import { creationRollback, canRemoveCreatedLinks, canRemoveCreatedGroups, retryableActionRemoval } from './first-deployment-rollback'
 import { claimRecovery, inspectRecovery, RecoveryConflict, releaseRecovery } from './deployment-recovery'
 import { ACTIVE_DEPLOYMENT_STATUSES } from './deployment-statuses'
 // ========================================================================
@@ -404,8 +404,9 @@ export class PipelineService {
       deployment.canvasId,
       deployment.environmentId,
     )
+    const retryRemoval = retryableActionRemoval(deployment) && !!deployment.rolledBackAt
     if (
-      !deployment.previousDeploymentId &&
+      !retryRemoval && !deployment.previousDeploymentId &&
       !canRemoveCreatedGroups(deployment) &&
       !canRemoveCreatedLinks(deployment) && !creationRollback(deployment)
     ) {
@@ -419,11 +420,26 @@ export class PipelineService {
         const claimed = await tx.deployment.updateMany({
           where: {
             id: deployment.id,
-            status: 'SUCCEEDED',
+            status: retryRemoval ? 'ROLLING_BACK' : 'SUCCEEDED',
+            ...(retryRemoval ? { rolledBackAt: deployment.rolledBackAt } : {}),
             previousDeploymentId: deployment.previousDeploymentId,
             canvas: {
               status: 'DEPLOYED',
-              deployments: {
+              deployments: retryRemoval ? {
+                some: {
+                  previousDeploymentId: deployment.id, status: 'FAILED', completedAt: { not: null },
+                  customerId: deployment.customerId, environmentId: deployment.environmentId,
+                  appId: deployment.appId, historyId: deployment.historyId, strategy: 'DIRECT',
+                },
+                none: {
+                  environmentId: deployment.environmentId, id: { not: deployment.id },
+                  startedAt: { gte: deployment.startedAt },
+                  OR: [
+                    { previousDeploymentId: null }, { previousDeploymentId: { not: deployment.id } },
+                    { status: { not: 'FAILED' } }, { completedAt: null },
+                  ],
+                },
+              } : {
                 none: {
                   environmentId: deployment.environmentId,
                   id: { not: deployment.id },

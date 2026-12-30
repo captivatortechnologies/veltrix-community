@@ -8,7 +8,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
  */
 
 import React from 'react'
-import { render, screen, waitFor } from '@testing-library/react'
+import { render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { MemoryRouter, Route, Routes } from 'react-router-dom'
 import { describe, it, expect, vi, beforeEach, type Mock } from 'vitest'
@@ -202,6 +202,8 @@ describe('AppConfigTypePage', () => {
     ])
     renderPage()
     await screen.findByText('Alpha')
+    const deployedRow = screen.getByRole('row', { name: /Beta/ })
+    expect(within(deployedRow).getByText('Deployed')).toHaveClass('bg-success-subtle', 'text-success-subtle-foreground')
     await userEvent.type(screen.getByPlaceholderText('Search Host Groups…'), 'production')
     await waitFor(() => expect(screen.queryByText('Beta')).toBeNull())
     expect(screen.getByText('Alpha')).toBeInTheDocument()

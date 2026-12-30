@@ -98,7 +98,134 @@ export function canRemoveCreatedLinks(run: RecordedRun) {
   }
 }
 
-// A first run in a shared org may undo only a complete journal of creations.
+// Only a single, target-bound Auth0 receipt can undo a first deployment.
+// An absent snapshot property is not proof that the object was created.
+function auth0Creation(type: string, journal: unknown): string | undefined {
+  if (['enterprise-groups', 'users', 'user-roles', 'user-permissions', 'organization-members', 'organization-member-roles'].includes(type)) {
+    try {
+      const log = readJournal(journal)
+      if (log?.steps.length !== 1 || !log.steps[0].hostname?.trim() || !log.steps[0].componentId) return
+      const data = log.steps[0].payload as {
+        kind: string; userId: string; marker?: string; before?: Record<string, unknown>
+        link?: string; changed?: boolean; previous?: boolean
+      }
+      if (data.kind !== type || typeof data.userId !== 'string' || (type === 'enterprise-groups' ? !/^[\w-]{18,26}$/.test(data.userId) : !/^[^|\s/?#]+\|[^\s/?#]{1,240}$/.test(data.userId))) return
+      if (type === 'users') {
+        if (data.marker) {
+          if (!/^auth0\|[\w-]{4,64}$/.test(data.userId) || !/^[\da-f-]{36}$/i.test(data.marker) || data.before) return
+          return 'Delete the newly provisioned Auth0 user only if still blocked, unused and unassigned.'
+        }
+        if (!data.before || !Object.keys(data.before).length || !Object.entries(data.before).every(([k, v]) => {
+          if (k === 'blocked') return typeof v === 'boolean'
+          if (k === 'user_metadata') return !!v && typeof v === 'object' && !Array.isArray(v) &&
+            Object.entries(v).length === 1 && Object.entries(v).every(([key, value]) =>
+              /^[a-zA-Z][\w-]{0,63}$/.test(key) && (typeof value === 'string' || value === null))
+          return ['name','nickname'].includes(k) && typeof v === 'string' && !!v
+        })) return
+        return 'Restore only the reviewed Auth0 user fields from the saved snapshot.'
+      }
+      if (data.changed !== true || typeof data.previous !== 'boolean' || typeof data.link !== 'string') return
+      const { path, body } = JSON.parse(data.link)
+      const id = encodeURIComponent(data.userId)
+      if (type === 'user-permissions') {
+        const permission = body.permissions?.[0]
+        if (path !== '/users/' + id + '/permissions' || body.permissions.length !== 1 ||
+            !permission.permission_name || !permission.resource_server_identifier) return
+      } else if (type === 'organization-members') {
+        if (!/^\/organizations\/org_[\w-]{5,100}\/members$/.test(path) || body.members.length !== 1 || body.members[0] !== data.userId) return
+      } else {
+        if (body.roles.length !== 1 || !/^rol_[\w-]{5,100}$/.test(body.roles[0])) return
+        if (type === 'enterprise-groups') {
+          if (path !== '/groups/' + id + '/roles' && (!/^\/organizations\/org_[\w-]{5,100}\/groups\//.test(path) ||
+              path.split('/').length !== 6 || !path.endsWith('/groups/' + id + '/roles'))) return
+        } else if (type === 'user-roles' ? path !== '/users/' + id + '/roles' :
+          !/^\/organizations\/org_[\w-]{5,100}\/members$/.test(path.split('/').slice(0,4).join('/')) ||
+          path !== path.split('/').slice(0,4).join('/') + '/' + id + '/roles') return
+      }
+      return data.previous ? 'Restore the removed Auth0 user assignment.' : 'Remove only the Auth0 user assignment added by this deployment.'
+    } catch { return }
+  }
+  if (type === 'branding') {
+    try {
+      const log = readJournal(journal)
+      if (log?.steps.length !== 1 || !log.steps[0].hostname?.trim() || !log.steps[0].componentId) return
+      const data = log.steps[0].payload as { kind: string; organizationId: string; prior: Record<string, unknown> }
+      const color = (v: unknown) => typeof v === 'string' && /^#[a-fA-F0-9]{6}$/.test(v)
+      if (data.kind !== 'organization-colors' || typeof data.organizationId !== 'string' ||
+          !/^org_[a-zA-Z0-9_-]{5,100}$/.test(data.organizationId) || !color(data.prior.primary) ||
+          !color(data.prior.page_background) || Object.keys(data.prior).length !== 2) return
+      return 'Restore the original colors for Auth0 organization ' + data.organizationId + '. Tenant branding stays unchanged.'
+    } catch { return }
+  }
+  const kinds = new Map([
+    ['roles', ['roleId', 'priorRole', 'rol_', 'priorPermissions']],
+    ['organizations', ['orgId', 'priorOrg', 'org_', 'priorConnections']],
+    ['clients', ['clientId', 'prior', '']],
+    ['connections', ['connectionId', 'prior', 'con_']],
+    ['resource-servers', ['resourceServerId', 'prior', '']],
+    ['actions', ['actionId', 'priorAction', '']],
+    ['client-grants', ['grantId', 'prior', 'cgr_']],
+    ['custom-domains', ['customDomainId', 'prior', 'cd_']],
+  ])
+  const kind = kinds.get(type)
+  if (!kind) return
+  const [key, snapshot, prefix, links] = kind
+  try {
+    const log = readJournal(journal)
+    if (log?.steps.length !== 1 || !log.steps[0].hostname?.trim()) return
+    const { previous } = log.steps[0].payload as { previous: Record<string, unknown>[] }
+    if (!Array.isArray(previous) || !previous.length) return
+    const ids = new Set<string>()
+    for (const entry of previous) {
+      const id = entry[key]
+      if (typeof id !== 'string' || !id.startsWith(prefix) || !/^[\w-]{8,128}$/.test(id) || ids.has(id)) return
+      if (entry[snapshot] !== null) return
+      if (type === 'client-grants') {
+        if (typeof entry.key !== 'string') return
+        const pair: unknown = JSON.parse(entry.key)
+        if (!Array.isArray(pair) || pair.length !== 2 || !pair.every(v => typeof v === 'string' && v.trim())) return
+      } else if (type === 'custom-domains') {
+        if (typeof entry.domain !== 'string' || !entry.domain.includes('.')) return
+      } else if (typeof entry.name !== 'string' || !entry.name.trim()) return
+      if (type === 'actions' && (entry.bindingsChanged !== false || entry.priorDeployed !== false ||
+        typeof entry.triggerId !== 'string' || !entry.triggerId || !Array.isArray(entry.priorBindings))) return
+      const related = links && entry[links]
+      if (links && (!Array.isArray(related) || related.length)) return
+      ids.add(id)
+    }
+    if (type === 'custom-domains') return 'Remove only pending, non-default Auth0 domains created by this deployment.'
+    if (type === 'actions') return 'Remove the new unbound Auth0 Actions without changing the login flow.'
+    if (type === 'client-grants') return 'Remove the new Auth0 client grants. The application and API will remain.'
+    return `Remove the Auth0 ${type.replace('-', ' ')} created by this deployment. Check for new assignments first.`
+  } catch {
+    return
+  }
+}
+
+// Retry only an unbound single-Action removal. The handler reads current
+// bindings again before deletion. A failed rollback must never redeploy code.
+export function retryableActionRemoval(run: RecordedRun): boolean {
+  if (run.appId !== 'auth0' || run.status !== 'ROLLING_BACK' || run.previousDeploymentId ||
+      run.canvas?.entityType !== 'actions' || !auth0Creation('actions', run.rollbackData)) return false
+  const step = readJournal(run.rollbackData)!.steps[0]
+  return (step.payload as { previous: unknown[] }).previous.length === 1
+}
+
+export function matchesRemovedObject(
+  source: RecordedRun,
+  incident: { configTypeId: string; componentId: string | null; targetHostname?: string | null },
+): boolean {
+  const type = source.canvas?.entityType
+  if (source.status !== 'ROLLED_BACK' || source.previousDeploymentId || !type || type !== incident.configTypeId) return false
+  if (source.appId === 'auth0') {
+    if (!auth0Creation(type, source.rollbackData)) return false
+  } else if (!isCreatedGroupJournal(source)) return false
+  return !!readJournal(source.rollbackData)?.steps.some(step =>
+    step.componentId === incident.componentId && (!incident.targetHostname || step.hostname === incident.targetHostname),
+  )
+}
+
+// First-run recovery requires a complete creation journal or a scoped, reversible snapshot.
 // Scope the identity to the recorded environment and never infer ownership from a display name alone.
 export function creationRollback(run: RecordedRun & { environmentId?: string }): string | undefined {
   const type = run.canvas?.entityType,
@@ -108,10 +235,11 @@ export function creationRollback(run: RecordedRun & { environmentId?: string }):
     !env ||
     !/^([a-f0-9-]{36})$/i.test(env) ||
     run.status !== 'SUCCEEDED' ||
-    run.appId !== 'okta-identity' ||
     run.previousDeploymentId
   )
     return
+  if (run.appId === 'auth0') return auth0Creation(type, run.rollbackData)
+  if (run.appId !== 'okta-identity') return
   const actions: Record<string, string> = {
     brands: 'Remove the new brand after verifying it has no attached domains.',
     policies: 'Remove the newly created application policy. Check for assignments first.',

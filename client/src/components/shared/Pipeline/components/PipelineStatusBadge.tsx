@@ -104,9 +104,9 @@ const STATUS_CONFIG: Record<
   DEPLOYED: {
     label: 'Deployed',
     icon: CheckCheck,
-    bgColor: 'bg-emerald-100 dark:bg-emerald-900/30',
-    textColor: 'text-emerald-700 dark:text-emerald-300',
-    borderColor: 'border-emerald-200 dark:border-emerald-800',
+    bgColor: 'bg-success-subtle',
+    textColor: 'text-success-subtle-foreground',
+    borderColor: 'border-green-200 dark:border-green-800',
   },
   DEPLOYMENT_FAILED: {
     label: 'Deploy Failed',

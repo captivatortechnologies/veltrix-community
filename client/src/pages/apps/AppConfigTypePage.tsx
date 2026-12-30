@@ -112,7 +112,7 @@ function statusBadgeClass(status: ConfigCanvasStatus): string {
     case 'CHANGES_REQUESTED':
       return 'bg-amber-100 text-amber-700 dark:bg-amber-900/30 dark:text-amber-300'
     case 'DEPLOYED':
-      return 'bg-amber-100 text-amber-700 dark:bg-amber-900/30 dark:text-amber-300'
+      return 'bg-success-subtle text-success-subtle-foreground'
     case 'DEPLOYING':
     case 'DEPLOYMENT_QUEUED':
       return 'bg-indigo-100 text-indigo-700 dark:bg-indigo-900/30 dark:text-indigo-300'
@@ -605,6 +605,7 @@ const AppConfigTypeSurface: React.FC = () => {
       ])
       setCanvasTemplate(template)
       setCanvasDefaults(defaults)
+      if (template.item?.repeatable === false && template.item.label?.trim()) setConfigName(`New ${template.item.label.trim()}`)
       // customerDefaults: undefined for now — see the createItem factory above.
       setInitialSections(canvasTemplateToItems(template, defaults, undefined))
     } catch (err) {
@@ -973,7 +974,7 @@ const AppConfigTypeSurface: React.FC = () => {
             canvasId={selectedConfig?.id}
             toolType={appId}
             entityType={configTypeId}
-            title={viewMode === 'create' ? `New ${configType.name}` : `Edit ${configType.name}`}
+            title={viewMode === 'create' ? `New ${itemSpec.repeatable ? configType.name : itemSpec.label}` : `Edit ${itemSpec.repeatable ? configType.name : itemSpec.label}`}
             configName={configName}
             onConfigNameChange={setConfigName}
             onDirtyChange={setDirty}

@@ -78,9 +78,9 @@ export function RollbackReview({ config, preferred, resolve }: RollbackRequest) 
                   <ArrowDown size={16} className="text-content-secondary" aria-hidden />
                   {selected.creationRollback ? (
                     <div className="rounded-lg border border-border p-3">
-                      <p className="font-semibold">Undo newly created Okta resources</p>
+                      <p className="font-semibold">Undo first deployment</p>
                       <p className="mt-1 text-sm">{selected.creationRollback}</p>
-                      <p className="mt-1 text-xs">Verify the recorded objects and remove any dependent links first.</p>
+                      <p className="mt-1 text-xs">Check the target and any dependencies before continuing.</p>
                     </div>
                   ) : selected.canRemoveCreatedLinks ? (
                     <div className="rounded-lg border border-border p-3">

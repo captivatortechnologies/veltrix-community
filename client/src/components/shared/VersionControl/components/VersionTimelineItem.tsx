@@ -245,7 +245,7 @@ function getActionIconColor(action: ConfigActionType): string {
     DELETED: 'text-red-600 dark:text-red-400',
     APPROVED: 'text-emerald-600 dark:text-emerald-400',
     REJECTED: 'text-orange-600 dark:text-orange-400',
-    DEPLOYED: 'text-purple-600 dark:text-purple-400',
+    DEPLOYED: 'text-success-subtle-foreground',
     REVERTED: 'text-yellow-600 dark:text-yellow-400',
     RESTORED: 'text-primary-subtle-foreground',
   };
