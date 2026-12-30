@@ -44,10 +44,11 @@ async function resolveEnvironmentPolicy(
   tx: Prisma.TransactionClient,
   canvasId: string,
   appId: string,
-  customerId: string
+  customerId: string,
+  target?: string
 ) {
   // Prefer the target environment attached to the approval request.
-  const approvalEnv = await tx.configurationCanvasApprovalEnvironment.findFirst({
+  const approvalEnv = target ? { tagId: target } : await tx.configurationCanvasApprovalEnvironment.findFirst({
     where: { approval: { canvasId } },
     select: { tagId: true },
   });
@@ -113,7 +114,7 @@ export const configurationCanvasService = {
       prisma.configurationCanvas.findMany({
         where,
         include: {
-          approvals: { select: { status: true } },
+          approvals: { select: { status: true, environments: { select: { tagId: true } } } },
           sections: {
             include: {
               fields: {
@@ -144,6 +145,7 @@ export const configurationCanvasService = {
     return {
       data: canvases.map(({ approvals, ...canvas }) => ({
         ...canvas,
+        reviewEnvironmentIds: [...new Set(approvals.flatMap(a => a.environments.map(e => e.tagId)))],
         approvalSummary: {
           approved: approvals.filter(a => a.status === 'APPROVED').length,
           total: approvals.length,
@@ -278,6 +280,13 @@ export const configurationCanvasService = {
 
       // Create tag associations (environments)
       if (data.tagIds && data.tagIds.length > 0) {
+        const ownedTags = await tx.tag.findMany({
+          where: { id: { in: data.tagIds }, customerId },
+          select: { id: true },
+        });
+        if (ownedTags.length !== data.tagIds.length) {
+          throw new Error('One or more selected environments do not belong to your organization');
+        }
         loggerService.info(`Creating ${data.tagIds.length} tag associations for canvas ${newCanvas.id}`);
         try {
           await tx.configurationCanvasTag.createMany({
@@ -505,6 +514,13 @@ export const configurationCanvasService = {
 
         // Create new tag associations
         if (data.tagIds.length > 0) {
+          const ownedTags = await tx.tag.findMany({
+            where: { id: { in: data.tagIds }, customerId },
+            select: { id: true },
+          });
+          if (ownedTags.length !== data.tagIds.length) {
+            throw new Error('One or more selected environments do not belong to your organization');
+          }
           await tx.configurationCanvasTag.createMany({
             data: data.tagIds.map((tagId) => ({
               canvasId: id,
@@ -896,11 +912,17 @@ export const configurationCanvasService = {
 
     const canvas = await prisma.configurationCanvas.findFirst({
       where: { id, customerId },
-      include: { sections: { include: { fields: true } } },
+      include: { sections: { include: { fields: true } }, tags: { select: { tagId: true } } },
     });
 
     if (!canvas) {
       throw new Error('Configuration canvas not found');
+    }
+
+    const savedTargets = (canvas.tags ?? []).map(t => t.tagId);
+    if (!environmentTagIds.length) environmentTagIds = savedTargets;
+    if (savedTargets.length && environmentTagIds.some(id => !savedTargets.includes(id))) {
+      throw new Error('Only environments saved on this configuration can be submitted for review');
     }
 
     // Allow re-requesting review from CHANGES_REQUESTED (PR "re-request review")
@@ -962,9 +984,16 @@ export const configurationCanvasService = {
         // Preserve existing rows; reset only the rejecting reviewers, add any new approvers.
         const existingApprovals = await tx.configurationCanvasApproval.findMany({
           where: { canvasId: id },
+          include: { environments: { select: { tagId: true } } },
         });
         if (independentReview && existingApprovals.some(row => row.approverId && authors.has(row.approverId))) {
           throw new Error('Independent review conflicts with a previous reviewer. Save a new draft to restart review');
+        }
+        if (existingApprovals.some(row => row.environments?.length && (
+          row.environments.length !== environmentTagIds.length ||
+          row.environments.some(env => !environmentTagIds.includes(env.tagId))
+        ))) {
+          throw new Error('The review targets changed. Save a new draft to restart review.');
         }
         const existingByApprover = new Map(existingApprovals.map((a) => [a.approverId, a]));
 
@@ -1162,6 +1191,7 @@ export const configurationCanvasService = {
 
     const canvas = await prisma.configurationCanvas.findFirst({
       where: { id, customerId },
+      include: { tags: { select: { tagId: true } } },
     });
 
     if (!canvas) {
@@ -1199,7 +1229,7 @@ export const configurationCanvasService = {
       // Re-read all approvals (with approver role) after this approval.
       const allApprovals = await tx.configurationCanvasApproval.findMany({
         where: { canvasId: id },
-        include: { approver: { include: { role: { select: { name: true } } } } },
+        include: { environments: { select: { tagId: true } }, approver: { include: { role: { select: { name: true } } } } },
       });
 
       // Treat the just-approved row as APPROVED for the decision.
@@ -1208,20 +1238,20 @@ export const configurationCanvasService = {
       );
       const approvedRows = effective.filter((a) => a.status === 'APPROVED');
       const anyRejected = effective.some((a) => a.status === 'REJECTED');
-      const anyPending = effective.some((a) => a.status === 'PENDING');
-
-      // Resolve the governing EnvironmentPolicy (app-specific first, then global).
-      const policy = await resolveEnvironmentPolicy(tx, id, canvas.toolType, customerId);
-
-      let shouldApprove: boolean;
-      if (!policy) {
-        // Defensive default (no policy): keep the original unanimous behavior.
-        shouldApprove = !anyPending && !anyRejected;
-      } else {
-        const minApprovers = policy.minApprovers ?? 1;
-        const rolesCovered = requiredRolesCovered(policy.requiredApproverRoles ?? [], approvedRows);
-        shouldApprove = !anyRejected && approvedRows.length >= minApprovers && rolesCovered;
-      }
+      // A permissive first environment must never override a stricter second one.
+      const reviewed = effective.flatMap(row => (row.environments ?? []).map(e => e.tagId));
+      const targets = [...new Set(reviewed.length ? reviewed : (canvas.tags ?? []).map(t => t.tagId))];
+      const decisions = await Promise.all((targets.length ? targets : [undefined]).map(async target => {
+        const policy = await resolveEnvironmentPolicy(tx, id, canvas.toolType, customerId, target);
+        const scoped = reviewed.length ? effective.filter(row => row.environments.some(e => e.tagId === target)) : effective;
+        const accepted = scoped.filter(row => row.status === 'APPROVED');
+        const passed = policy
+          ? accepted.length >= (policy.minApprovers ?? 1) && requiredRolesCovered(policy.requiredApproverRoles ?? [], accepted)
+          : accepted.length === scoped.length;
+        return { policy, passed };
+      }));
+      const shouldApprove = !anyRejected && decisions.every(d => d.passed);
+      const policy = decisions[0].policy;
 
       // If the approval bar is met, update canvas status to APPROVED
       if (shouldApprove) {
@@ -1243,7 +1273,7 @@ export const configurationCanvasService = {
             action: 'APPROVED',
             snapshot: { previousStatus: canvas.status, newStatus: ConfigCanvasStatus.APPROVED },
             userId: approverId,
-            comment: policy
+            comment: targets.length > 1 ? 'Approval requirements met for all ' + targets.length + ' environments' : policy
               ? `Approval threshold met (${approvedRows.length}/${policy.minApprovers ?? 1})`
               : 'All approvers have approved',
           },
@@ -1636,6 +1666,7 @@ export const configurationCanvasService = {
     const original = await prisma.configurationCanvas.findFirst({
       where: { id, customerId },
       include: {
+        tags: { select: { tagId: true } },
         sections: {
           include: { fields: true },
         },
@@ -1653,6 +1684,7 @@ export const configurationCanvasService = {
         description: original.description || undefined,
         toolType: original.toolType,
         entityType: original.entityType,
+        tagIds: original.tags.map(t => t.tagId),
         sections: original.sections.map((section) => ({
           name: section.name,
           icon: section.icon || undefined,

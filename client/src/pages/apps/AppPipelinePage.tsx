@@ -121,9 +121,10 @@ const Panel: React.FC<{ title: string; children: React.ReactNode }> = ({ title, 
 
 const ValidationResultsPanel: React.FC<{
   configName: string
+  environmentNames?: string[]
   result: CanvasValidationResult
   onDismiss: () => void
-}> = ({ configName, result, onDismiss }) => {
+}> = ({ configName, environmentNames, result, onDismiss }) => {
   const tone = result.valid
     ? 'border-green-200 bg-green-50 dark:border-green-800 dark:bg-green-900/20'
     : 'border-red-200 bg-red-50 dark:border-red-800 dark:bg-red-900/20'
@@ -148,6 +149,9 @@ const ValidationResultsPanel: React.FC<{
           &times;
         </button>
       </div>
+      {!!environmentNames?.length && (
+        <p className="mt-2 text-sm text-content-secondary">Saved environments &middot; {environmentNames.join(', ')}</p>
+      )}
       {result.errors.length > 0 && (
         <ul className="mt-3 space-y-1">
           {result.errors.map((e, i) => (
@@ -212,6 +216,7 @@ const AppPipelinePage: React.FC = () => {
   const [validation, setValidation] = useState<{
     configId: string
     configName: string
+    environmentNames?: string[]
     result: CanvasValidationResult
   } | null>(null)
 
@@ -468,7 +473,7 @@ const AppPipelinePage: React.FC = () => {
       setBusy({ id: config.id, action: 'validate' })
       try {
         const result = await validateCanvas(config.id)
-        setValidation({ configId: config.id, configName: config.name, result })
+        setValidation({ configId: config.id, configName: config.name, environmentNames: config.tags?.map(t => t.tag.name), result })
         if (result.valid) toast.success('Validation passed.')
         else toast.error(`Validation found ${result.errors.length} issue(s).`)
       } catch (err) {
@@ -648,6 +653,7 @@ const AppPipelinePage: React.FC = () => {
         {validation && (
           <ValidationResultsPanel
             configName={validation.configName}
+            environmentNames={validation.environmentNames}
             result={validation.result}
             onDismiss={() => setValidation(null)}
           />
@@ -1005,7 +1011,8 @@ const AppPipelinePage: React.FC = () => {
         creatorId={approvalConfig?.createdBy?.id}
         fetchUsers={fetchUsers}
         fetchTags={fetchTags}
-        initialSelectedEnvironments={approvalConfig?.tags?.map((t) => t.tagId) ?? []}
+        key={approvalConfig?.id}
+        initialSelectedEnvironments={approvalConfig?.reviewEnvironmentIds?.length ? approvalConfig.reviewEnvironmentIds : approvalConfig?.tags?.map(t => t.tagId) ?? []}
       />
 
       {/* Reviews drawer (GitHub-PR-style review pipeline) */}

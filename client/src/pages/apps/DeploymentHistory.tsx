@@ -1,11 +1,15 @@
+import type { ConfigurationCanvasListItem } from '@/components/shared/ConfigurationCanvas'
+import { Promote } from './overview/PlanControls'
 import { RunSignals } from './RunSignals'
 import { useState } from 'react'
 import { CheckCircle2, Clock3, RefreshCw, RotateCcw, XCircle } from 'lucide-react'
 import { control, useDeploymentHistory } from './useDeploymentHistory'
 import { deploymentTime, environmentName, rollbackChoices } from './rollbackTargets'
 
-export function DeploymentHistory({ canvasId, onReview }: { canvasId: string; onReview?: (id: string) => void }) {
+export function DeploymentHistory({ canvasId, onReview, promotionConfig }: { canvasId: string; promotionConfig?: ConfigurationCanvasListItem; onReview?: (id: string) => void }) {
   const { rows, state, reload, live, stale } = useDeploymentHistory(canvasId, true)
+  const [promotion, setPromotion] = useState('')
+  const savedTags = promotionConfig?.tags?.map(t => t.tag) ?? []
   const [environment, setEnvironment] = useState('')
   const [status, setStatus] = useState('')
   const environments = new Map(rows.filter(row => row.environmentId).map(row => [row.environmentId, environmentName(row)]))
@@ -75,7 +79,7 @@ export function DeploymentHistory({ canvasId, onReview }: { canvasId: string; on
                   <div className="min-w-0 flex-1 space-y-1.5">
                     <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
                       <strong className="font-semibold">{environmentName(row)}</strong>
-                      <span className="rounded-md bg-surface px-2 py-1 text-xs font-medium capitalize">{row.status.replace(/_/g, ' ').toLowerCase()}</span>
+                      <span className={`rounded-md px-2 py-1 text-xs font-medium capitalize ${reverted ? 'bg-warning-subtle text-warning-subtle-foreground' : ok ? 'bg-success-subtle text-success-subtle-foreground' : failed ? 'bg-danger-subtle text-danger-subtle-foreground' : 'bg-surface'}`}>{row.status.replace(/_/g, ' ').toLowerCase()}</span>
                       <span className="text-xs text-content-secondary sm:ml-auto">{deploymentTime(row)}</span>
                     </div>
                     <p className="text-xs text-content-secondary">{[row.triggeredBy?.name || row.triggeredBy?.email, row.strategy?.toLowerCase().replace(/_/g, ' ')].filter(Boolean).join(' · ')}</p>
@@ -86,6 +90,18 @@ export function DeploymentHistory({ canvasId, onReview }: { canvasId: string; on
                       {row.completedAt && <p className="mt-1 text-xs text-content-secondary">Finished {new Date(row.completedAt).toLocaleString()}</p>}
                     </details>
                     {row.error && <p className="rounded-lg bg-danger-subtle p-2 text-sm text-danger-subtle-foreground">{row.error}</p>}
+                    {!stale && ok && row.environmentId && latest.get(row.environmentId) === row.id &&
+                      promotionConfig?.status === 'DEPLOYED' && savedTags.length > 1 &&
+                      savedTags.some(t => t.id === row.environmentId) && (
+                      <div>
+                        <button className={control} type="button" aria-expanded={promotion === row.id}
+                          onClick={() => setPromotion(promotion === row.id ? '' : row.id)}>
+                          {promotion === row.id ? 'Close promotion' : 'Review promotion'}
+                        </button>
+                        {promotion === row.id && <Promote key={row.id} env={row.environmentId} tags={savedTags}
+                          node={{ ...promotionConfig, type: promotionConfig.entityType, deploymentId: row.id }} />}
+                      </div>
+                    )}
                     {!stale && onReview && targets.has(row.id) && (
                       <button type="button" className={control} onClick={() => onReview(row.id)}>
                         <RotateCcw className="mr-2 inline" size={14} aria-hidden />Review rollback

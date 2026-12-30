@@ -384,3 +384,26 @@ export const promoteDeployment = (run: string, targetEnvironmentId: string) =>
   pipelineRequest<{ deploymentId: string }>('deployments/' + encodeURIComponent(run) + '/promote', {
     targetEnvironmentId,
   })
+
+export async function readAuth0Directory<T>(signal: AbortSignal, query?: {
+  connectionId: string; search: string; page: number
+}): Promise<T> {
+  const url = API_URL + '/apps/auth0/directory/' + (query ? 'users' : 'connections')
+  const res = await fetch(url, {
+    signal, credentials: 'include', cache: 'no-store',
+    headers: authHeaders(!!query, !!query),
+    ...(query ? { method: 'POST', body: JSON.stringify(query) } : {}),
+  })
+  if (res.status === 404 && !query) throw new Error('Update the Auth0 app and Veltrix server to enable live directory sync.')
+  return asJson<T>(res, 'sync the Auth0 directory')
+}
+
+export async function readAuth0Access<T>(kind: string, signal: AbortSignal, query: {
+  connectionId: string; userId: string; orgId?: string; apiIdentifier?: string
+}): Promise<T> {
+  const res = await fetch(API_URL + '/apps/auth0/directory/access/' + encodeURIComponent(kind), {
+    method: 'POST', credentials: 'include', signal, cache: 'no-store',
+    headers: authHeaders(true, true), body: JSON.stringify(query),
+  })
+  return asJson<T>(res, 'read Auth0 access')
+}

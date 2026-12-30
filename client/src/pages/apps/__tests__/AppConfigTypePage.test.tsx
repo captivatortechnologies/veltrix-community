@@ -317,7 +317,8 @@ describe('AppConfigTypePage', () => {
     renderPage()
     await screen.findByText('Grp')
 
-    await userEvent.click(screen.getByTitle('Validate'))
+    await userEvent.click(screen.getByRole('button', { name: 'More actions for Grp' }))
+    await userEvent.click(screen.getByRole('menuitem', { name: 'Validate' }))
 
     expect(await screen.findByText('Name is required')).toBeInTheDocument()
     expect(resources.validateCanvas).toHaveBeenCalledWith('c1')

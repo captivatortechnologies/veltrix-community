@@ -73,7 +73,20 @@ test('promotion stays disabled if destination approval is missing', async () => 
       ]}
     />,
   )
-  fireEvent.change(screen.getByLabelText('Destination environment'), { target: { value: 'target' } })
+  expect(screen.getByLabelText('Destination environment')).toHaveValue('target')
+  expect(checkPromotion).toHaveBeenCalledWith('live', 'target')
   expect(await screen.findByText('Approval required')).toBeTruthy()
   expect((screen.getByRole('button', { name: 'Promote to Stage' }) as HTMLButtonElement).disabled).toBe(true)
+})
+
+test('does not choose on behalf of the operator when several destinations are saved', async () => {
+  vi.mocked(checkPromotion).mockResolvedValue({ version: 2 })
+  render(<Promote node={live} env="source" tags={[
+    { id: 'source', name: 'Test' }, { id: 'target', name: 'Stage' }, { id: 'other', name: 'QA' },
+  ]} />)
+  expect(checkPromotion).not.toHaveBeenCalled()
+  fireEvent.change(screen.getByLabelText('Destination environment'), { target: { value: 'other' } })
+  await screen.findByText(/Destination approval and dependencies verified/)
+  expect(checkPromotion).toHaveBeenCalledWith('live', 'other')
+  expect(screen.getByRole('button', { name: 'Promote to QA' })).toBeEnabled()
 })

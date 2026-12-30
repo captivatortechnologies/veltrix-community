@@ -37,7 +37,7 @@ export interface ApprovalSubmissionData {
 }
 
 export function ApprovalSubmissionDialog(props: ApprovalSubmissionDialogProps) {
-  return props.isOpen ? <ApprovalRequest key={props.configName} {...props} /> : null
+  return props.isOpen ? <ApprovalRequest key={JSON.stringify([props.configName, props.initialSelectedEnvironments?.slice().sort()])} {...props} /> : null
 }
 
 const secondary = 'min-h-10 rounded-lg border border-border bg-surface-raised px-3 text-sm font-medium text-content-primary hover:bg-surface-hover disabled:opacity-50'
@@ -49,7 +49,8 @@ function ApprovalRequest({
   const [users, setUsers] = useState<User[]>([])
   const [tags, setTags] = useState<Tag[]>([])
   const [approvers, setApprovers] = useState<string[]>([])
-  const [environments, setEnvironments] = useState(initialSelectedEnvironments)
+  const saved = useRef(new Set(initialSelectedEnvironments)).current
+  const [environments, setEnvironments] = useState(() => [...saved])
   const [comment, setComment] = useState('')
   const [search, setSearch] = useState('')
   const [attempt, setAttempt] = useState(0)
@@ -65,12 +66,12 @@ function ApprovalRequest({
       if (!current) return
       // API-key actors cannot sign in to review a change.
       setUsers(people.filter(user => !user.email?.toLowerCase().endsWith('.apikey.system.veltrix.internal')))
-      setTags(targets)
+      setTags(saved.size ? targets.filter(target => saved.has(target.id)) : targets)
       setEnvironments(previous => previous.filter(id => targets.some(target => target.id === id)))
       setState('ready')
     }).catch(() => { if (current) setState('failed') })
     return () => { current = false }
-  }, [attempt])
+  }, [attempt, saved])
 
   const term = search.trim().toLowerCase()
   const eligible = independent ? users.filter(user => user.id !== submitterId && user.id !== creatorId) : users
@@ -116,6 +117,8 @@ function ApprovalRequest({
         <fieldset disabled={submitting} className="min-w-0 space-y-5 text-sm text-content-primary">
           <div className="space-y-2">
             <h4 className="font-semibold">Target environments</h4>
+            {saved.size > tags.length ? <p role="alert" className="text-xs text-danger">Some saved environments are unavailable. Check your access before submitting.</p>
+              : saved.size > 0 && <p className="text-xs text-content-secondary">Selected from the saved configuration.</p>}
             {tags.length ? <MultiSelect aria-label="Target environments" placeholder="Choose environments…"
               options={tags.map(tag => ({ value: tag.id, label: tag.name }))} value={environments} onChange={setEnvironments} />
               : <p role="alert">No environments available. Check your access or create an environment first.</p>}

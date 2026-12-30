@@ -27,8 +27,10 @@ export function reviewValue(path: string, value: unknown) {
 
 export function FieldComparison({ config, history }: { config: Config; history: ConfigurationCanvasHistoryEntry[] }) {
   const [result, setResult] = useState<{ key: string; diff?: VersionComparisonResult['diff'] }>()
-  const [to, from] = history.filter(item => item.hasSections && item.canvasId === config.id && item.version <= config.version)
+  const versions = history.filter(item => item.hasSections && item.canvasId === config.id && item.version <= config.version)
     .sort((a, b) => b.version - a.version)
+  const to = versions[0]
+  const from = versions.find(item => item.version < to.version)
   const key = [config.id, from?.id, to?.id].join('/')
   useEffect(() => {
     if (!to || !from) return

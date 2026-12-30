@@ -1,9 +1,12 @@
-import { canValidate } from './validationStatus'
+import { ConfigActionsMenu } from './configList/ConfigActionsMenu'
+import { actionHandlers, buildRowActions, type RowActionId } from './configList/rowActions'
+import type { BusyState } from './configList/types'
+import PipelineStatusBadge from '@/components/shared/Pipeline/components/PipelineStatusBadge'
 import { Copilot } from '@/features/copilot/Copilot'
 import { RemovedGroupDrift } from './RemovedGroupDrift'
 import { usePermissions } from '@/hooks/usePermissions'
 import React, { useEffect, useState } from 'react'
-import { CheckCircle2, Edit2, Copy, Rocket, RotateCcw, Trash2, GitPullRequest, Send, Loader2, Ticket, Check, Eye, EyeOff } from 'lucide-react'
+import { Copy, Loader2, Check, Eye, EyeOff } from 'lucide-react'
 import { Modal } from '@/components/shared/Modal/Modal'
 import { ApprovalOverview } from './ApprovalOverview'
 import { ConfigurationActivity } from './ConfigurationActivity'
@@ -139,13 +142,9 @@ export interface ConfigDetailsModalProps {
   onSubmitApproval?: (c: ConfigurationCanvasListItem) => void
   /** Renders a "Change / Issue tickets" section (TicketLinkPanel) and a footer button. */
   onLinkTicket?: (c: ConfigurationCanvasListItem) => void
+  busy?: BusyState | null
   deployBlockedReason?: (c: ConfigurationCanvasListItem) => string | null
 }
-
-const BTN =
-  'inline-flex max-sm:min-h-10 items-center gap-1.5 rounded-md px-3 py-1.5 text-sm font-medium disabled:opacity-40 disabled:cursor-not-allowed'
-const GHOST =
-  'border border-gray-300 text-gray-700 hover:bg-gray-50 dark:border-gray-600 dark:text-gray-200 dark:hover:bg-gray-700'
 
 /**
  * Read-only details view for a configuration, opened from a config list row.
@@ -165,9 +164,9 @@ export const ConfigDetailsModal: React.FC<ConfigDetailsModalProps> = ({
   onReviews,
   onSubmitApproval,
   onLinkTicket,
+  busy = null,
   deployBlockedReason,
 }) => {
-  const [expandedActions, setExpandedActions] = useState(false)
   const [attempt, setAttempt] = useState(0)
   const [detail, setDetail] = useState<ConfigurationCanvas | null>(null)
   const [loading, setLoading] = useState(false)
@@ -179,7 +178,6 @@ export const ConfigDetailsModal: React.FC<ConfigDetailsModalProps> = ({
   const drift = useConfigDrift(config?.id)
 
   useEffect(() => {
-    setExpandedActions(false)
     if (!config) {
       setDetail(null)
       return
@@ -206,7 +204,13 @@ export const ConfigDetailsModal: React.FC<ConfigDetailsModalProps> = ({
 
   if (!config) return null
 
-  const blocked = deployBlockedReason?.(config) ?? null
+  const byId = actionHandlers({ onValidate, onEdit, onSubmitApproval, onReviews, onLinkTicket,
+    onDeploy, onRollback, onDuplicate, onDelete })
+  const actions = buildRowActions({
+    config, blockedReason: deployBlockedReason?.(config) ?? null,
+    available: new Set(Object.keys(byId) as RowActionId[]),
+    approvalSummary: config.approvalSummary, busy: busy?.id === config.id,
+  })
   // Each action closes the modal, then runs the page's handler with the config.
   const act = (fn?: (c: ConfigurationCanvasListItem) => void) => () => {
     onClose()
@@ -283,7 +287,7 @@ export const ConfigDetailsModal: React.FC<ConfigDetailsModalProps> = ({
     {
       key: 'deployments',
       label: 'Deployments',
-      content: <DeploymentHistory canvasId={config.id}
+      content: <DeploymentHistory canvasId={config.id} promotionConfig={onDeploy ? config : undefined}
         onReview={onRollback && ['DEPLOYED', 'DEPLOYMENT_FAILED'].includes(config.status)
           ? id => { onClose(); onRollback?.(config, id) } : undefined} />,
     },
@@ -319,90 +323,15 @@ export const ConfigDetailsModal: React.FC<ConfigDetailsModalProps> = ({
       subtitle={
         <span className="text-xs text-gray-500 dark:text-gray-400">
           <Copilot id={config.id} title={config.name} />
-          <span className="mr-1 inline-block rounded-full bg-surface px-2 py-1 font-medium capitalize text-content-primary">{config.status.toLowerCase().replace(/_/g, ' ')}</span> v{config.version} · Updated{' '}
+          <PipelineStatusBadge status={config.status} size="sm" /> v{config.version} · Updated{' '}
           {new Date(config.updatedAt).toLocaleString()}
         </span>
       }
       size="xl"
       className="configuration-dialog flex flex-col [overflow-wrap:anywhere] max-sm:[&>div]:px-3"
-      footer={
-        <div className="flex w-full flex-wrap items-center gap-2">
-          <div className="flex w-full justify-end gap-2 sm:hidden">
-            {onEdit && (
-              <button type="button" onClick={act(onEdit)} className={`${BTN} ${GHOST}`}>
-                <Edit2 className="h-4 w-4" /> Edit
-              </button>
-            )}
-            <button type="button" aria-expanded={expandedActions} aria-controls="configuration-actions"
-              className={`${BTN} ${GHOST}`} onClick={() => setExpandedActions(value => !value)}>
-              {expandedActions ? 'Hide actions' : 'More actions'}
-            </button>
-          </div>
-          <div id="configuration-actions" className={`${expandedActions ? 'flex' : 'hidden'} max-h-[28dvh] flex-wrap items-center gap-2 overflow-y-auto sm:flex sm:max-h-[23dvh]`}>
-            {onValidate && canValidate(config.status) && (
-              <button onClick={act(onValidate)} className={`${BTN} ${GHOST}`}>
-                <CheckCircle2 className="h-4 w-4" /> Validate
-              </button>
-            )}
-            {onEdit && (
-              <button onClick={act(onEdit)} className={`max-sm:hidden ${BTN} ${GHOST}`}>
-                <Edit2 className="h-4 w-4" /> Edit
-              </button>
-            )}
-            {onDuplicate && (
-              <button onClick={act(onDuplicate)} className={`${BTN} ${GHOST}`}>
-                <Copy className="h-4 w-4" /> Duplicate
-              </button>
-            )}
-            {onReviews && (
-              <button onClick={act(onReviews)} className={`${BTN} ${GHOST}`}>
-                <GitPullRequest className="h-4 w-4" /> Reviews
-              </button>
-            )}
-            {onLinkTicket && (
-              <button onClick={act(onLinkTicket)} className={`${BTN} ${GHOST}`}>
-                <Ticket className="h-4 w-4" /> Tickets
-              </button>
-            )}
-            {onSubmitApproval && config.status === 'DRAFT' && (
-              <button
-                onClick={act(onSubmitApproval)}
-                className={`${BTN} border border-amber-300 text-amber-700 hover:bg-amber-50 dark:border-amber-700 dark:text-amber-300`}
-              >
-                <Send className="h-4 w-4" /> Submit for approval
-              </button>
-            )}
-            {onDeploy && ['APPROVED', 'DEPLOYMENT_FAILED', 'ROLLED_BACK'].includes(config.status) && (
-              <button
-                onClick={act(onDeploy)}
-                disabled={!!blocked}
-                title={blocked ?? 'Deploy'}
-                className={`${BTN} bg-indigo-600 text-white hover:bg-indigo-700`}
-              >
-                <Rocket className="h-4 w-4" /> Deploy
-              </button>
-            )}
-            {onRollback && ['DEPLOYED', 'DEPLOYMENT_FAILED'].includes(config.status) && (
-              <button
-                onClick={act(onRollback)}
-                title="Review rollback options"
-                className={`${BTN} border border-orange-300 text-orange-700 hover:bg-orange-50 dark:border-orange-600 dark:text-orange-300 dark:hover:bg-orange-900/20`}
-              >
-                <RotateCcw className="h-4 w-4" /> Roll back
-              </button>
-            )}
-            {onDelete && config.status === 'DRAFT' && (
-              <button
-                onClick={act(onDelete)}
-                title="Delete"
-                className={`${BTN} border border-red-300 text-red-700 hover:bg-red-50 dark:border-red-700 dark:text-red-300`}
-              >
-                <Trash2 className="h-4 w-4" /> Delete
-              </button>
-            )}
-          </div>
-        </div>
-      }
+      footer={actions.primary || actions.groups.length ? (
+        <ConfigActionsMenu config={config} actions={actions} busy={busy} onAction={id => act(byId[id])()} />
+      ) : undefined}
     >
       {config.status === 'DEPLOYMENT_FAILED' &&
         (detail?.lastDeployError ?? config.lastDeployError) && (

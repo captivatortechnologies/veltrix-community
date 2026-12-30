@@ -8,6 +8,8 @@
 import { FastifyRequest, FastifyReply } from 'fastify';
 import { loggerService } from '../module/logger/logger.service';
 
+type TimeoutReply = FastifyReply & { __resetTimeoutResponseGuard?: () => void; __timedOut?: boolean };
+
 export interface TimeoutConfig {
   default?: number; // Default timeout in milliseconds
   routes?: {
@@ -110,6 +112,8 @@ export function createTimeoutMiddleware(config: TimeoutConfig = {}) {
     // per-request removes the race (and guards any accidental double-send in a
     // handler) while preserving the 408 behaviour.
     let responded = false;
+    // Fastify forwards errors through send before serializing the final response.
+    ;(reply as TimeoutReply).__resetTimeoutResponseGuard = () => { responded = false; };
     const rawSend = reply.send.bind(reply);
     (reply as any).send = (payload: any) => {
       if (responded || reply.sent) {
@@ -176,6 +180,9 @@ export function hasTimedOut(request: FastifyRequest): boolean {
 export function decorateTimeout(fastify: any) {
   fastify.decorateRequest('startTime', null);
   fastify.decorateRequest('timeout', null);
+  fastify.addHook('onError', async (_request: FastifyRequest, reply: TimeoutReply) => {
+    if (!reply.sent && !reply.raw.headersSent && !reply.__timedOut) reply.__resetTimeoutResponseGuard?.();
+  });
 
   fastify.addHook('onRequest', (request: FastifyRequest, _reply: FastifyReply, done: () => void) => {
     (request as any).startTime = Date.now();

@@ -66,6 +66,7 @@ const canvasSchema = {
     toolType: { type: 'string' },
     entityType: { type: 'string' },
     status: { type: 'string', enum: ['DRAFT', 'VALIDATION_PENDING', 'VALIDATION_FAILED', 'PENDING_APPROVAL', 'APPROVED', 'DEPLOYMENT_QUEUED', 'DEPLOYING', 'DEPLOYMENT_PAUSED', 'DEPLOYED', 'DEPLOYMENT_FAILED', 'ROLLED_BACK', 'ARCHIVED', 'CHANGES_REQUESTED'] },
+    reviewEnvironmentIds: { type: 'array', items: { type: 'string' } },
     approvalSummary: {
       type: 'object',
       properties: { approved: { type: 'integer' }, total: { type: 'integer' } },

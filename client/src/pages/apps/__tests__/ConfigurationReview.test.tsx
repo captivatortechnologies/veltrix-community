@@ -6,10 +6,10 @@ import { ApprovalSubmissionDialog } from '@/components/shared/ConfigurationCanva
 import { ConfigurationFields } from '../ConfigurationFields'
 import { DeploymentHistory } from '../DeploymentHistory'
 import { RollbackReview } from '../RollbackReview'
-import { getCanvasDeployments } from '../appConfigResources'
+import { checkPromotion, getCanvasDeployments } from '../appConfigResources'
 import { rollbackChoices, sameTarget } from '../rollbackTargets'
 
-vi.mock('../appConfigResources', () => ({ getCanvasDeployments: vi.fn() }))
+vi.mock('../appConfigResources', () => ({ getCanvasDeployments: vi.fn(), checkPromotion: vi.fn() }))
 const config = { id: 'canvas', name: 'Portal' }
 const prod = { id: 'prod-new', environmentId: 'prod', status: 'SUCCEEDED', previousDeploymentId: 'prod-old' }
 const stage = { ...prod, id: 'stage-new', environmentId: 'stage', previousDeploymentId: 'stage-old' }
@@ -188,4 +188,26 @@ it('describes first-run group removal without promising a previous version', asy
   render(<RollbackReview config={config} preferred="first" resolve={vi.fn()} />)
   expect(await screen.findByText('Remove newly created Okta groups')).toBeInTheDocument()
   expect(screen.queryByText('Previous deployment')).toBeNull()
+})
+
+it('prefills the single saved rollback target even with older deployments elsewhere', async () => {
+  history.mockResolvedValue([prod, stage])
+  render(<RollbackReview config={{ ...config, tags: [{ tagId: 'stage' }] }} resolve={vi.fn()} />)
+  expect(await screen.findByText(stage.id)).toBeInTheDocument()
+  expect(screen.queryByText(prod.id)).toBeNull()
+})
+
+it('checks the saved destination from deployment history only after opening review', async () => {
+  history.mockResolvedValue([prod])
+  vi.mocked(checkPromotion).mockResolvedValue({ version: 3 })
+  const promotionConfig = { ...config, version: 3, status: 'DEPLOYED', entityType: 'groups',
+    tags: ['prod', 'stage'].map(id => ({ tagId: id, tag: { id, name: id } })),
+  } as NonNullable<ComponentProps<typeof DeploymentHistory>['promotionConfig']>
+  render(<DeploymentHistory canvasId="canvas" promotionConfig={promotionConfig} />)
+  const review = await screen.findByRole('button', { name: 'Review promotion' })
+  expect(checkPromotion).not.toHaveBeenCalled()
+  fireEvent.click(review)
+  expect(await screen.findByText(/Destination approval and dependencies verified/)).toBeInTheDocument()
+  expect(checkPromotion).toHaveBeenCalledWith(prod.id, 'stage')
+  expect(screen.getByLabelText('Destination environment')).toHaveValue('stage')
 })

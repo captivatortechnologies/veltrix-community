@@ -516,3 +516,51 @@ describe('Independent approval requests', () => {
       .rejects.toThrow(/Independent review/)
   })
 })
+
+describe('saved review targets', () => {
+  const tags = [{ tagId: 'test' }, { tagId: 'stage' }];
+  it('defaults missing approval targets to all saved environments within the tenant', async () => {
+    db.configurationCanvas.findFirst.mockResolvedValue({
+      id: CANVAS, customerId: CUSTOMER, version: 1, status: 'DRAFT', sections: [], tags,
+    });
+    db.user.findMany.mockResolvedValue([{ id: 'user-1', email: 'reviewer@example.test' }]);
+    db.tag.findMany.mockResolvedValue(tags.map(t => ({ id: t.tagId })));
+    db.configurationCanvasApproval.findMany.mockResolvedValue([]);
+    db.configurationCanvasApproval.create.mockResolvedValue({ id: 'ap-1' });
+    await configurationCanvasService.submitForApproval(CANVAS, ['user-1'], [], CUSTOMER, 'author');
+    expect(db.configurationCanvasApprovalEnvironment.createMany).toHaveBeenCalledWith({
+      data: tags.map(t => ({ approvalId: 'ap-1', tagId: t.tagId })),
+    });
+  });
+
+  it('requires the second environment threshold even if the first policy passes', async () => {
+    db.configurationCanvas.findFirst.mockResolvedValue({
+      id: CANVAS, customerId: CUSTOMER, version: 1, status: 'PENDING_APPROVAL', toolType: 'edr', tags,
+    });
+    db.configurationCanvasApproval.findFirst.mockResolvedValue({ id: 'ap-1', status: 'PENDING' });
+    db.configurationCanvasApproval.findMany.mockResolvedValue([
+      { id: 'ap-1', status: 'PENDING', approver: {}, environments: tags },
+      { id: 'ap-2', status: 'PENDING', approver: {}, environments: tags },
+    ]);
+    db.environmentPolicy.findFirst.mockImplementation(({ where }) => ({ minApprovers: where.tagId === 'stage' ? 2 : 1 }));
+    await configurationCanvasService.approveCanvas(CANVAS, CUSTOMER, 'user-1');
+    expect(db.configurationCanvas.update).not.toHaveBeenCalled();
+  });
+});
+
+it('copies saved environments to a fresh draft without copying approvals', async () => {
+  db.configurationCanvas.findFirst.mockResolvedValue({
+    name: 'Original', toolType: 'auth0', entityType: 'roles', sections: [],
+    tags: [{ tagId: 'test' }, { tagId: 'stage' }], status: 'APPROVED',
+  });
+  const create = jest.spyOn(configurationCanvasService, 'create').mockResolvedValue({} as never);
+  try {
+    await configurationCanvasService.duplicate(CANVAS, 'Copy', CUSTOMER, 'author');
+    const input = create.mock.calls[0][0];
+    expect(input.tagIds).toEqual(['test', 'stage']);
+    expect(input).not.toHaveProperty('status');
+    expect(input).not.toHaveProperty('approvals');
+  } finally {
+    create.mockRestore();
+  }
+});

@@ -1,3 +1,4 @@
+import { configurationCanvasApi } from '@/components/shared/ConfigurationCanvas/api/configurationCanvasApi'
 import { OktaOrgCheck } from './OktaOrgCheck'
 import { useEffect, useState, useCallback } from 'react'
 import { ChevronDown, GitFork, Search, ShieldCheck } from 'lucide-react'
@@ -5,6 +6,7 @@ import {
   fetchRelationships,
   fetchTags,
   type RelationshipGraph,
+  type RelationshipNode,
   type PlatformTag,
 } from '../appConfigResources'
 import { Execution, Promote } from './PlanControls'
@@ -130,7 +132,6 @@ export function RelationshipPanel({ appId }: { appId: string }) {
               <Plan
                 key={env}
                 promoting={view === 'Promote'}
-                tags={tags}
                 appId={appId}
                 env={env}
                 batch={view === 'Deployment plan'}
@@ -155,10 +156,8 @@ function Plan({
   env,
   batch,
   promoting,
-  tags,
 }: {
   promoting: boolean
-  tags: PlatformTag[]
   appId: string
   env: string
   batch: boolean
@@ -405,7 +404,7 @@ function Plan({
               })}
             </div>
           )}
-          {promoting && selected && <Promote key={id} node={selected} tags={tags} env={env} />}
+          {promoting && selected && <SavedPromotion key={[id, env, selected.version, selected.deploymentId].join('/')} node={selected} env={env} />}
           {batch && (
             <>
               {g.nodes.some((n) => n.status === 'APPROVED' && n.id !== id) && (
@@ -447,4 +446,20 @@ function Plan({
       </p>
     </div>
   )
+}
+
+function SavedPromotion({ node, env }: { node: RelationshipNode; env: string }) {
+  const [tags, setTags] = useState<PlatformTag[]>()
+  const [failed, setFailed] = useState(false)
+  useEffect(() => {
+    let active = true
+    configurationCanvasApi.getById(node.id).then(canvas => {
+      if (active) setTags((canvas.tags ?? []).map(t => t.tag))
+    }).catch(() => { if (active) setFailed(true) })
+    return () => { active = false }
+  }, [node.id])
+  if (failed) return <p role="alert">Could not load saved environments. Reopen promotion to retry.</p>
+  if (!tags) return <p role="status">Loading saved environments...</p>
+  if (!tags.some(tag => tag.id === env)) return <p>The source environment is no longer assigned.</p>
+  return <Promote node={node} env={env} tags={tags} />
 }

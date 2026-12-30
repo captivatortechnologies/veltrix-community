@@ -74,8 +74,8 @@ const STATUS_CONFIG: Record<
   ROLLED_BACK: {
     label: 'Rolled Back',
     icon: Undo2,
-    bgColor: 'bg-orange-100 dark:bg-orange-900/30',
-    textColor: 'text-orange-700 dark:text-orange-300',
+    bgColor: 'bg-warning-subtle',
+    textColor: 'text-warning-subtle-foreground',
   },
 }
 

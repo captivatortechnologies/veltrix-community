@@ -109,6 +109,7 @@ export interface ConfigurationCanvas {
 }
 
 export interface ConfigurationCanvasListItem {
+  reviewEnvironmentIds?: string[];
   appId?: string;
   sections?: ConfigurationCanvasSection[];
   approvalSummary?: { approved: number; total: number };

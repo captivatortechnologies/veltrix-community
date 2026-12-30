@@ -118,9 +118,9 @@ const STATUS_CONFIG: Record<
   ROLLED_BACK: {
     label: 'Rolled Back',
     icon: RotateCcw,
-    bgColor: 'bg-orange-100 dark:bg-orange-900/30',
-    textColor: 'text-orange-700 dark:text-orange-300',
-    borderColor: 'border-orange-200 dark:border-orange-800',
+    bgColor: 'bg-warning-subtle',
+    textColor: 'text-warning-subtle-foreground',
+    borderColor: 'border-transparent',
   },
   ARCHIVED: {
     label: 'Archived',

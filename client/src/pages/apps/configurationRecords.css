@@ -1,0 +1,42 @@
+.config-records-frame {
+  container-type: inline-size;
+  overflow-x: auto;
+}
+.config-records th,
+.config-records td:nth-child(n+3) {
+  white-space: nowrap;
+}
+.config-records td:first-child,
+.config-records td:nth-child(2) {
+  overflow-wrap: anywhere;
+}
+.config-records td:nth-child(2) { width: 21%; }
+.config-records td:nth-child(n+3) { width: 1%; }
+.config-records .config-meta-label { display: none; }
+
+/* The app sidebar and the platform sidebar can collapse independently. */
+@container (max-width: 52rem) {
+  .config-records, .config-records tbody { display: block; }
+  .config-records thead { display: none; }
+  .config-records tbody > tr {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: .65rem 1rem;
+    padding: 1rem;
+  }
+  .config-records tbody > tr > td {
+    display: block;
+    width: auto;
+    min-width: 0;
+    padding: 0;
+  }
+  .config-records td:first-child { flex: 0 0 100%; }
+  .config-records td:nth-child(2) { max-width: 100%; }
+  .config-records td:nth-child(5) { margin-inline-start: auto; }
+  .config-records .config-meta-label { display: inline; }
+}
+@container (max-width: 32rem) {
+  .config-records td:nth-child(2) { flex: 0 0 100%; }
+  .config-records td:nth-child(5) { margin-inline-start: 0; }
+}

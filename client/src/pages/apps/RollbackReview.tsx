@@ -6,7 +6,7 @@ import { getCanvasDeployments } from './appConfigResources'
 import { control, useDeploymentHistory } from './useDeploymentHistory'
 import { deploymentTime, environmentName, rollbackChoices, sameTarget } from './rollbackTargets'
 
-type Config = { id: string; name: string }
+type Config = { id: string; name: string; tags?: Array<{ tagId: string }> }
 export type RollbackDecision = { id: string; environment: string; reason: string } | null
 export interface RollbackRequest {
   config: Config
@@ -21,7 +21,12 @@ export function RollbackReview({ config, preferred, resolve }: RollbackRequest) 
   const [checking, setChecking] = useState(false)
   const [error, setError] = useState('')
   const options = rollbackChoices(rows)
-  const selected = options.find(row => row.id === selection) ?? (selection === undefined && options.length === 1 ? options[0] : undefined)
+  // Prefer the saved scope, but keep previous targets reachable for explicit recovery from history.
+  const saved = new Set(config.tags?.map(tag => tag.tagId))
+  const matching = saved.size ? options.filter(row => row.environmentId && saved.has(row.environmentId)) : options
+  const selected = selection === undefined
+    ? matching.length === 1 ? matching[0] : undefined
+    : options.find(row => row.id === selection)
   const previous = selected && rows.find(row => row.id === selected.previousDeploymentId)
   const cancel = () => resolve(null)
   async function confirm() {

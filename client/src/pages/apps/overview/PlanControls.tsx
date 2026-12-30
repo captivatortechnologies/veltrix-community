@@ -14,7 +14,10 @@ import {
 const action =
   'rounded-lg border border-border px-3 py-2 font-medium disabled:opacity-50 bg-primary text-primary-foreground'
 export function Promote({ node, env, tags }: { node: RelationshipNode; env: string; tags: PlatformTag[] }) {
-  const [target, setTarget] = useState('')
+  const destinations = tags.filter(t => t.id !== env)
+  const [selection, setTarget] = useState('')
+  const target = destinations.length === 1 ? destinations[0].id
+    : destinations.some(t => t.id === selection) ? selection : ''
   const [names, setNames] = useState<string[]>([])
   const [ready, setReady] = useState('')
   const [note, setNote] = useState('')
@@ -24,7 +27,7 @@ export function Promote({ node, env, tags }: { node: RelationshipNode; env: stri
     let active = true
     setNames([])
     setReady('')
-    if (target && run) {
+    if (target && run && node.status === 'DEPLOYED') {
       setNote('Checking version, approval and linked configurations…')
       checkPromotion(run, target)
         .then(({ version, groupNames }) => {
@@ -46,7 +49,7 @@ export function Promote({ node, env, tags }: { node: RelationshipNode; env: stri
     return () => {
       active = false
     }
-  }, [target, run, node.version])
+  }, [target, run, node.version, node.status])
   async function promote() {
     if (!run || ready !== target || !target || busy) return
     setBusy(true)
@@ -68,6 +71,7 @@ export function Promote({ node, env, tags }: { node: RelationshipNode; env: stri
   }
   if (!run || node.status !== 'DEPLOYED')
     return <p>Select a configuration successfully deployed in this environment.</p>
+  if (!destinations.length) return <p>No other saved environment. Assign a destination and request approval first.</p>
   return (
     <div className="rounded-xl border border-border p-4 space-y-3">
       <h4 className="font-semibold">Promote version {node.version}</h4>
@@ -84,9 +88,8 @@ export function Promote({ node, env, tags }: { node: RelationshipNode; env: stri
             setTarget(e.target.value)
           }}
         >
-          <option value="">Choose destination</option>
-          {tags
-            .filter((t) => t.id !== env)
+          {destinations.length > 1 && <option value="">Choose a saved destination</option>}
+          {destinations
             .map((t) => (
               <option key={t.id} value={t.id}>
                 {t.name}

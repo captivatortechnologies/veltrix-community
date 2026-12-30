@@ -143,7 +143,7 @@ function Panel({ id, title, entryId, onClose }: Props & { onClose: () => void })
         aria-label="Change Copilot"
         ref={containerRef}
         tabIndex={-1}
-        className="flex h-full w-full max-w-[460px] flex-col border-l border-border bg-surface text-sm text-content-primary shadow-2xl outline-none motion-safe:animate-in motion-safe:slide-in-from-right"
+        className="flex h-full w-full max-w-[460px] flex-col border-l border-border bg-surface text-sm text-content-primary shadow-2xl outline-none copilot-panel"
       >
         <header className="flex items-center gap-3 border-b border-border p-5">
           <span className="rounded-xl bg-primary p-2.5 text-primary-foreground">

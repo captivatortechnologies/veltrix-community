@@ -497,7 +497,8 @@ export const ReviewsDrawer: React.FC<ReviewsDrawerProps> = ({
         creatorId={config.createdBy?.id}
         fetchUsers={fetchUsers}
         fetchTags={fetchTags}
-        initialSelectedEnvironments={config.tags?.map((t) => t.tagId) ?? []}
+        key={config.id}
+        initialSelectedEnvironments={config.reviewEnvironmentIds?.length ? config.reviewEnvironmentIds : config.tags?.map(t => t.tagId) ?? []}
       />
     </div>
     </OverlayPortal>

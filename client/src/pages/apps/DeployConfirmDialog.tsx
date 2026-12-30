@@ -1,9 +1,8 @@
 import { ReleasePreview } from './ReleasePreview'
-import React, { useState } from 'react'
+import React from 'react'
 import { Rocket } from 'lucide-react'
 import { Modal } from '@/components/shared/Modal/Modal'
 import { Button } from '@/components/shared/Button'
-import { Select } from '@/components/shared/Select'
 import type { ConfigurationCanvasListItem as ConfigItem } from '@/components/shared/ConfigurationCanvas'
 
 interface DeployConfirmDialogProps {
@@ -14,17 +13,19 @@ interface DeployConfirmDialogProps {
   onConfirm: (environmentId: string) => void
 }
 
-/**
- * Names what is about to be deployed and where before anything is sent. A
- * configuration assigned to several environments must have one picked here —
- * a deployment targets exactly one.
- */
+/** Show saved destinations up front. Every release still targets exactly one environment. */
 export const DeployConfirmDialog: React.FC<DeployConfirmDialogProps> = ({ config, onCancel, onConfirm, blockedReason }) => {
   const environments = config?.tags ?? []
-  const [environmentId, setEnvironmentId] = useState(environments.length === 1 ? environments[0].tagId : '')
-  const selected = environments.find((t) => t.tagId === environmentId)
-
-  const blocked = config && selected ? blockedReason({ ...config, tags: [selected] }) : null
+  const selected = environments.length === 1 ? environments[0] : undefined
+  function reasonFor(tag: typeof environments[number]) {
+    if (!config) return 'No configuration selected.'
+    if (config.reviewEnvironmentIds?.length && !config.reviewEnvironmentIds.includes(tag.tagId)) {
+      return 'Outside this review. Request approval for this environment first.'
+    }
+    return blockedReason({ ...config, tags: [tag] })
+  }
+  const blocked = selected && reasonFor(selected)
+  const multiple = environments.length > 1
 
   return (
     <Modal
@@ -39,30 +40,40 @@ export const DeployConfirmDialog: React.FC<DeployConfirmDialogProps> = ({ config
           <Button variant="secondary" onClick={onCancel}>
             Cancel
           </Button>
-          <Button
+          {!multiple && <Button
             variant="primary"
             leftIcon={<Rocket className="h-4 w-4" aria-hidden="true" />}
             disabled={!selected || !!blocked}
             onClick={() => selected && !blocked && onConfirm(selected.tagId)}
           >
             {selected ? `Deploy to ${selected.tag.name}` : 'Deploy'}
-          </Button>
+          </Button>}
         </div>
       }
     >
       {config && (
         <div className="space-y-4 text-sm text-content-secondary">
-          {environments.length > 1 ? (
-            <Select
-              label="Environment"
-              placeholder="Choose an environment"
-              helperText="This configuration is assigned to several environments. Each deployment targets one."
-              options={environments.map((t) => ({ value: t.tagId, label: t.tag.name }))}
-              value={environmentId}
-              onChange={setEnvironmentId}
-              fullWidth
-            />
-          ) : null}
+          {multiple && (
+            <section aria-label="Saved environments" className="space-y-3">
+              <div>
+                <h3 className="font-semibold text-content-primary">Saved environments</h3>
+                <p className="mt-1">Deploy to one environment at a time. The other environments stay unchanged.</p>
+              </div>
+              <ul className="divide-y divide-border rounded-xl border border-border bg-surface">
+                {environments.map(tag => {
+                  const reason = reasonFor(tag)
+                  return <li key={tag.tagId} className="flex flex-wrap items-center justify-between gap-3 p-3">
+                    <div className="min-w-0 flex-1 basis-40 [overflow-wrap:anywhere]">
+                      <p className="font-semibold text-content-primary">{tag.tag.name}</p>
+                      <p className="mt-1 text-xs">{reason || 'Assigned to this configuration'}</p>
+                    </div>
+                    <Button variant="primary" disabled={!!reason} leftIcon={<Rocket size={16} aria-hidden />}
+                      aria-label={'Deploy to ' + tag.tag.name} onClick={() => !reason && onConfirm(tag.tagId)}>Deploy</Button>
+                  </li>
+                })}
+              </ul>
+            </section>
+          )}
           {blocked ? <p role="alert" className="rounded-lg bg-danger-subtle p-3 text-danger-subtle-foreground">{blocked}</p> : selected && (
             <div className="rounded-xl border border-border bg-surface p-4 [overflow-wrap:anywhere]">
               <p className="flex items-center gap-2 font-semibold text-content-primary"><Rocket size={16} aria-hidden /> Release summary</p>
@@ -73,7 +84,7 @@ export const DeployConfirmDialog: React.FC<DeployConfirmDialogProps> = ({ config
               <p>Targets in {selected.tag.name} will receive this version when the deployment runs.</p>
             </div>
           )}
-          {selected && !blocked && <ReleasePreview config={config} />}
+          {(selected || multiple) && !blocked && <ReleasePreview config={config} />}
         </div>
       )}
     </Modal>

@@ -1,4 +1,12 @@
+import { LiveDirectory } from './LiveDirectory'
+import './configurationRecords.css'
+import { UserDirectory } from './ManagedUserDirectory'
+import { useDirectoryView } from './useDirectoryView'
 import { canValidate } from './validationStatus'
+import { ConfigActionsMenu } from './configList/ConfigActionsMenu'
+import { actionHandlers, buildRowActions, type RowActionId } from './configList/rowActions'
+import { DeployNextStepHint } from './configList/DeployNextStepHint'
+import { RotateCcw } from 'lucide-react'
 // ========================================================================
 // AppConfigTypePage — the GENERIC, manifest-driven Configuration Canvas
 // authoring surface. Routed at /apps/:appId/config/:configTypeId, it lets a
@@ -23,17 +31,10 @@ import {
   AlertCircle,
   Loader2,
   FileText,
-  Edit2,
-  Copy,
-  Trash2,
-  Send,
   ArrowLeft,
   CheckCircle2,
-  Rocket,
   Layers,
   ShieldCheck,
-  GitPullRequest,
-  Ticket,
 } from 'lucide-react'
 import {
   ConfigurationCanvas,
@@ -97,7 +98,7 @@ const STATUS_LABEL: Record<string, string> = {
   DEPLOYMENT_PAUSED: 'Paused',
   DEPLOYED: 'Deployed',
   DEPLOYMENT_FAILED: 'Deploy failed',
-  ROLLED_BACK: 'Rolled back',
+  ROLLED_BACK: 'Rolled Back',
   ARCHIVED: 'Archived',
   CHANGES_REQUESTED: 'Changes requested',
 }
@@ -117,8 +118,9 @@ function statusBadgeClass(status: ConfigCanvasStatus): string {
     case 'DEPLOYMENT_QUEUED':
       return 'bg-indigo-100 text-indigo-700 dark:bg-indigo-900/30 dark:text-indigo-300'
     case 'VALIDATION_FAILED':
-    case 'DEPLOYMENT_FAILED':
     case 'ROLLED_BACK':
+      return 'bg-warning-subtle text-warning-subtle-foreground'
+    case 'DEPLOYMENT_FAILED':
       return 'bg-red-100 text-red-700 dark:bg-red-900/30 dark:text-red-300'
     default:
       return 'bg-gray-100 text-gray-700 dark:bg-gray-700 dark:text-gray-300'
@@ -130,11 +132,12 @@ const StatusBadge: React.FC<{ status: ConfigCanvasStatus; error?: string | null 
   error,
 }) => (
   <span
-    className={`inline-flex px-2 py-1 text-xs font-medium rounded-full ${statusBadgeClass(status)}`}
+    className={`inline-flex items-center gap-1 whitespace-nowrap px-2 py-0.5 text-xs font-medium rounded-full ${statusBadgeClass(status)}`}
     // A failed status carries the reason as a native tooltip; the row also shows
     // it inline (see below) so it's discoverable without hovering.
     title={status === 'DEPLOYMENT_FAILED' && error ? error : undefined}
   >
+    {status === 'ROLLED_BACK' && <RotateCcw className="h-3 w-3" aria-hidden />}
     {STATUS_LABEL[status] ?? status}
   </span>
 )
@@ -163,9 +166,10 @@ const Panel: React.FC<{ title: string; children: React.ReactNode }> = ({ title, 
 
 const ValidationResultsPanel: React.FC<{
   configName: string
+  environmentNames?: string[]
   result: CanvasValidationResult
   onDismiss: () => void
-}> = ({ configName, result, onDismiss }) => {
+}> = ({ configName, environmentNames, result, onDismiss }) => {
   const tone = result.valid
     ? 'border-green-200 bg-green-50 dark:border-green-800 dark:bg-green-900/20'
     : 'border-red-200 bg-red-50 dark:border-red-800 dark:bg-red-900/20'
@@ -190,6 +194,9 @@ const ValidationResultsPanel: React.FC<{
           &times;
         </button>
       </div>
+      {!!environmentNames?.length && (
+        <p className="mt-2 text-sm text-content-secondary">Saved environments &middot; {environmentNames.join(', ')}</p>
+      )}
       {result.errors.length > 0 && (
         <ul className="mt-3 space-y-1">
           {result.errors.map((e, i) => (
@@ -285,6 +292,7 @@ const AppConfigTypeSurface: React.FC = () => {
   const { enabledApps, loading: appsLoading } = useApps()
   const app = enabledApps.find((candidate) => candidate.appId === appId)
   const configType = app?.configurationTypes.find((ct) => ct.id === configTypeId)
+  const directory = useDirectoryView(appId, configTypeId)
   const ready = Boolean(app && configType)
 
   const toast = useToast()
@@ -368,6 +376,7 @@ const AppConfigTypeSurface: React.FC = () => {
   const [validation, setValidation] = useState<{
     configId: string
     configName: string
+    environmentNames?: string[]
     result: CanvasValidationResult
   } | null>(null)
 
@@ -515,7 +524,6 @@ const AppConfigTypeSurface: React.FC = () => {
 
   // --- Search / filter / sort / pagination over the configuration list --------
   const [search, setSearch] = useState('')
-  const [expandedRow, setExpandedRow] = useState<string | null>(null)
   const [statusFilter, setStatusFilter] = useState<string | null>(null)
   const [envFilter, setEnvFilter] = useState<string | null>(null)
   const [sortField, setSortField] = useState<'name' | 'status' | 'version' | 'updatedAt'>('updatedAt')
@@ -772,7 +780,7 @@ const AppConfigTypeSurface: React.FC = () => {
       setBusy({ id: config.id, action: 'validate' })
       try {
         const result = await validateCanvas(config.id)
-        setValidation({ configId: config.id, configName: config.name, result })
+        setValidation({ configId: config.id, configName: config.name, environmentNames: config.tags?.map(t => t.tag.name), result })
         if (result.valid) toast.success('Validation passed.')
         else toast.error(`Validation found ${result.errors.length} issue(s).`)
       } catch (err) {
@@ -996,6 +1004,13 @@ const AppConfigTypeSurface: React.FC = () => {
     )
   }
 
+  const byId = actionHandlers({
+    onEdit: handleEdit, onValidate: handleValidate, onLinkTicket: handleLinkTicket,
+    onSubmitApproval: setApprovalConfig, onReviews: setReviewsConfig, onDeploy: handleDeploy,
+    onDuplicate: handleDuplicate, onDelete: handleDelete, onRollback: handleRollback,
+  })
+  const available = new Set(Object.keys(byId) as RowActionId[])
+
   // --- List view ----------------------------------------------------------
 
   return (
@@ -1009,12 +1024,12 @@ const AppConfigTypeSurface: React.FC = () => {
           <div>
             <h1 className="text-xl font-semibold text-gray-900 dark:text-white">{configType.name}</h1>
             <p className="mt-1 text-sm text-gray-500 dark:text-gray-400">
-              {descriptions?.[configTypeId] || `Create and manage ${configType.name} configurations for ${app.name}.`}
+              {directory.live && directory.focus ? 'Expand a user to check their current access in Auth0.' : directory.live ? 'Read-only profiles from Auth0. Changes still go through the configuration pipeline.' : directory.visible ? 'Saved configurations, including failed and rolled-back changes. Live Auth0 access is not shown.' : descriptions?.[configTypeId] || `Create and manage ${configType.name} configurations for ${app.name}.`}
             </p>
           </div>
           <div className="flex items-center gap-2">
             <button
-              onClick={() => void fetchConfigurations()}
+              onClick={() => directory.live ? directory.refresh() : void fetchConfigurations()}
               disabled={isLoading}
               title="Refresh"
               className="flex items-center gap-2 rounded-md border border-gray-300 bg-white px-3 py-2 text-gray-700 hover:bg-gray-50 disabled:opacity-50 dark:border-gray-600 dark:bg-gray-700 dark:text-gray-300 dark:hover:bg-gray-600"
@@ -1037,6 +1052,7 @@ const AppConfigTypeSurface: React.FC = () => {
         {validation && (
           <ValidationResultsPanel
             configName={validation.configName}
+            environmentNames={validation.environmentNames}
             result={validation.result}
             onDismiss={() => setValidation(null)}
           />
@@ -1064,248 +1080,169 @@ const AppConfigTypeSurface: React.FC = () => {
           </div>
         )}
 
-        {/* Search / filter / sort toolbar */}
-        {!isLoading && !listError && configurations.length > 0 && (
-          <ConfigurationFilters rows={configurations} name={configType.name} environments={availableTags}
-            search={search} onSearch={setSearch} status={statusFilter} statuses={statusFilterOptions} onStatus={setStatusFilter}
-            environment={envFilter} onEnvironment={setEnvFilter} sortOptions={sortOptions} sortField={sortField}
-            direction={sortDir} onSort={(field, direction) => {
-              setSortField(field as typeof sortField)
-              setSortDir(direction)
-            }}
-            onReset={() => { setSearch(''); setStatusFilter(null); setEnvFilter(null) }}
-            resultCount={filteredConfigs.length} />
-        )}
+        {directory.switcher}
+        {directory.live ? <LiveDirectory key={configTypeId} focus={directory.focus} revision={directory.revision} /> : directory.visible && !isLoading && !listError ? (
+          <UserDirectory profiles={configurations} onProfile={setDetailsConfig}
+            badge={row => <StatusBadge status={row.status} />} />
+        ) : (
+          <>
+            {/* Search / filter / sort toolbar */}
+            {!isLoading && !listError && configurations.length > 0 && (
+              <ConfigurationFilters rows={configurations} name={configType.name} environments={availableTags}
+                search={search} onSearch={setSearch} status={statusFilter} statuses={statusFilterOptions} onStatus={setStatusFilter}
+                environment={envFilter} onEnvironment={setEnvFilter} sortOptions={sortOptions} sortField={sortField}
+                direction={sortDir} onSort={(field, direction) => {
+                  setSortField(field as typeof sortField)
+                  setSortDir(direction)
+                }}
+                onReset={() => { setSearch(''); setStatusFilter(null); setEnvFilter(null) }}
+                resultCount={filteredConfigs.length} />
+            )}
 
-        {/* Content */}
-        <div className="rounded-lg border border-gray-200 bg-white dark:border-gray-700 dark:bg-gray-800">
-          {isLoading ? (
-            <CenteredSpinner label="Loading configurations…" />
-          ) : listError ? (
-            <div role="alert" className="space-y-3 p-6 text-center">
-              <p>{listError}</p>
-              <button className="rounded-lg border border-border px-4 py-2" onClick={() => void fetchConfigurations()}>Retry</button>
-            </div>
-          ) : configurations.length === 0 ? (
-            <div className="flex flex-col items-center justify-center px-4 py-16 text-center">
-              <div className="mb-4 flex h-16 w-16 items-center justify-center rounded-full bg-gray-100 dark:bg-gray-700">
-                <Layers className="h-8 w-8 text-gray-400 dark:text-gray-500" />
-              </div>
-              <h3 className="mb-2 text-lg font-medium text-gray-900 dark:text-white">
-                No {configType.name} configurations yet
-              </h3>
-              <p className="mb-6 max-w-md text-sm text-gray-500 dark:text-gray-400">
-                No {configType.name} configurations yet — create one.
-              </p>
-              <button
-                onClick={() => void handleCreate()}
-                style={{ backgroundColor: 'var(--veltrix-app-primary)' }}
-                className="flex items-center gap-2 rounded-md px-4 py-2 font-medium text-white hover:opacity-90"
-              >
-                <Plus className="h-4 w-4" />
-                Create your first configuration
-              </button>
-            </div>
-          ) : filteredConfigs.length === 0 ? (
-            <div className="px-4 py-12 text-center text-sm text-gray-500 dark:text-gray-400">
-              No {configType.name} configurations match your search or filters.
-            </div>
-          ) : (
-            <div className="overflow-x-auto">
-              <table className="w-full max-md:block max-md:[&_tbody]:block max-md:[&_tr]:block max-md:[&_td]:block max-md:[&_td]:px-4 max-md:[&_td]:py-1.5 max-md:[&_tr]:py-3 max-md:[&_thead]:hidden max-md:[&_td]:whitespace-normal [overflow-wrap:anywhere]">
-                <thead className="bg-gray-50 dark:bg-gray-700/50">
-                  <tr>
-                    <th className="px-4 py-3 text-left text-xs font-medium uppercase tracking-wider text-gray-500 dark:text-gray-400">
-                      Name
-                    </th>
-                    <th className="px-4 py-3 text-left text-xs font-medium uppercase tracking-wider text-gray-500 dark:text-gray-400">
-                      Status
-                    </th>
-                    <th className="px-4 py-3 text-left text-xs font-medium uppercase tracking-wider text-gray-500 dark:text-gray-400">
-                      Version
-                    </th>
-                    <th className="px-4 py-3 text-left text-xs font-medium uppercase tracking-wider text-gray-500 dark:text-gray-400">
-                      Updated
-                    </th>
-                    <th className="px-4 py-3 text-right text-xs font-medium uppercase tracking-wider text-gray-500 dark:text-gray-400">
-                      Actions
-                    </th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-gray-200 dark:divide-gray-700">
-                  {pageConfigs.map((config) => {
-                    const expanded = config.id === expandedRow
-                    const rowBusy = busy?.id === config.id
-                    const blockedReason = deployBlockedReason(config)
-                    return (
-                      <tr key={config.id} className="hover:bg-gray-50 dark:hover:bg-gray-700/50">
-                        <td className="px-4 py-4">
-                          <div className="flex items-center gap-3">
-                            <div className="flex h-10 w-10 items-center justify-center rounded-lg bg-indigo-100 dark:bg-indigo-900/30">
-                              <FileText className="h-5 w-5 text-indigo-600 dark:text-indigo-400" />
-                            </div>
-                            <div>
-                              <button
-                                type="button"
-                                onClick={() => setDetailsConfig(config)}
-                                className="text-left font-medium text-gray-900 hover:text-indigo-600 hover:underline dark:text-white dark:hover:text-indigo-400"
-                              >
-                                {config.name}
-                              </button>
-                              <EnvironmentLabels config={config} />
-                              {config.description && (
-                                <div className="text-sm text-gray-500 dark:text-gray-400">
-                                  {config.description}
+            {/* Content */}
+            <div className="rounded-lg border border-gray-200 bg-white dark:border-gray-700 dark:bg-gray-800">
+              {isLoading ? (
+                <CenteredSpinner label="Loading configurations…" />
+              ) : listError ? (
+                <div role="alert" className="space-y-3 p-6 text-center">
+                  <p>{listError}</p>
+                  <button className="rounded-lg border border-border px-4 py-2" onClick={() => void fetchConfigurations()}>Retry</button>
+                </div>
+              ) : configurations.length === 0 ? (
+                <div className="flex flex-col items-center justify-center px-4 py-16 text-center">
+                  <div className="mb-4 flex h-16 w-16 items-center justify-center rounded-full bg-gray-100 dark:bg-gray-700">
+                    <Layers className="h-8 w-8 text-gray-400 dark:text-gray-500" />
+                  </div>
+                  <h3 className="mb-2 text-lg font-medium text-gray-900 dark:text-white">
+                    No {configType.name} configurations yet
+                  </h3>
+                  <p className="mb-6 max-w-md text-sm text-gray-500 dark:text-gray-400">
+                    No {configType.name} configurations yet — create one.
+                  </p>
+                  <button
+                    onClick={() => void handleCreate()}
+                    style={{ backgroundColor: 'var(--veltrix-app-primary)' }}
+                    className="flex items-center gap-2 rounded-md px-4 py-2 font-medium text-white hover:opacity-90"
+                  >
+                    <Plus className="h-4 w-4" />
+                    Create your first configuration
+                  </button>
+                </div>
+              ) : filteredConfigs.length === 0 ? (
+                <div className="px-4 py-12 text-center text-sm text-gray-500 dark:text-gray-400">
+                  No {configType.name} configurations match your search or filters.
+                </div>
+              ) : (
+                <div className="config-records-frame">
+                  <table className="config-records w-full">
+                    <thead className="bg-gray-50 dark:bg-gray-700/50">
+                      <tr>
+                        <th className="px-4 py-3 text-left text-xs font-medium uppercase tracking-wider text-gray-500 dark:text-gray-400">
+                          Name
+                        </th>
+                        <th className="px-4 py-3 text-left text-xs font-medium uppercase tracking-wider text-gray-500 dark:text-gray-400">
+                          Status
+                        </th>
+                        <th className="px-4 py-3 text-left text-xs font-medium uppercase tracking-wider text-gray-500 dark:text-gray-400">
+                          Version
+                        </th>
+                        <th className="px-4 py-3 text-left text-xs font-medium uppercase tracking-wider text-gray-500 dark:text-gray-400">
+                          Updated
+                        </th>
+                        <th className="px-4 py-3 text-right text-xs font-medium uppercase tracking-wider text-gray-500 dark:text-gray-400">
+                          Actions
+                        </th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-gray-200 dark:divide-gray-700">
+                      {pageConfigs.map((config) => {
+                        const rowBusy = busy?.id === config.id
+                        const blockedReason = deployBlockedReason(config)
+                        return (
+                          <tr key={config.id} className="hover:bg-gray-50 dark:hover:bg-gray-700/50">
+                            <td className="px-4 py-4">
+                              <div className="flex items-center gap-3">
+                                <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-primary-subtle">
+                                  <FileText className="h-5 w-5 text-primary-subtle-foreground" />
+                                </div>
+                                <div>
+                                  <button
+                                    type="button"
+                                    onClick={() => setDetailsConfig(config)}
+                                    className="text-left font-medium text-gray-900 hover:text-indigo-600 hover:underline dark:text-white dark:hover:text-indigo-400"
+                                  >
+                                    {config.name}
+                                  </button>
+                                  <EnvironmentLabels config={config} />
+                                  {config.description && (
+                                    <div className="text-sm text-gray-500 dark:text-gray-400">
+                                      {config.description}
+                                    </div>
+                                  )}
+                                </div>
+                              </div>
+                            </td>
+                            <td className="px-4 py-4">
+                              <StatusBadge status={config.status} error={config.lastDeployError} />
+                              <DeployNextStepHint config={config} blockedReason={blockedReason} disabled={rowBusy}
+                                onEdit={handleEdit} connectionsHref={app.pages?.some(p => p.path === '/connections') ? `/apps/${appId}/connections` : undefined} />
+                              {approvalSummaries[config.id] && (
+                                <div className="mt-1 text-xs font-medium text-gray-500 dark:text-gray-400">
+                                  Approved {approvalSummaries[config.id].approved}/
+                                  {approvalSummaries[config.id].total}
                                 </div>
                               )}
-                            </div>
-                          </div>
-                        </td>
-                        <td className="px-4 py-4">
-                          <StatusBadge status={config.status} error={config.lastDeployError} />
-                          {approvalSummaries[config.id] && (
-                            <div className="mt-1 text-xs font-medium text-gray-500 dark:text-gray-400">
-                              Approved {approvalSummaries[config.id].approved}/
-                              {approvalSummaries[config.id].total}
-                            </div>
-                          )}
-                          {config.status === 'DEPLOYMENT_FAILED' && config.lastDeployError && (
-                            <div
-                              className="mt-1 max-w-xs text-xs text-red-600 dark:text-red-400 line-clamp-2"
-                              title={config.lastDeployError}
-                            >
-                              {config.lastDeployError}
-                            </div>
-                          )}
-                        </td>
-                        <td className="px-4 py-4 text-sm text-gray-500 dark:text-gray-400">
-                          <span className="md:hidden">Version </span>v{config.version}
-                        </td>
-                        <td className="px-4 py-4 text-sm text-gray-500 dark:text-gray-400">
-                          <span className="md:hidden">Updated </span>{new Date(config.updatedAt).toLocaleDateString()}
-                        </td>
-                        <td className="px-4 py-4">
-                          <div className="flex flex-wrap items-center justify-end gap-1.5 max-md:justify-start [&_button]:inline-flex [&_button]:min-h-10 [&_button]:items-center [&_button]:gap-1.5 [&_button]:text-sm">
-                            {canValidate(config.status) && (
-                              <button
-                                onClick={() => void handleValidate(config)}
-                                disabled={rowBusy}
-                                title="Validate"
-                                className="rounded p-1.5 text-gray-500 hover:bg-gray-100 hover:text-indigo-600 disabled:opacity-50 dark:text-gray-400 dark:hover:bg-gray-700 dark:hover:text-indigo-400"
-                              >
-                                {rowBusy && busy?.action === 'validate' ? (
-                                  <Loader2 className="h-4 w-4 animate-spin" />
-                                ) : (
-                                  <CheckCircle2 className="h-4 w-4" />
-                                )}
-                                Validate
-                              </button>
-                            )}
-                            <button
-                              onClick={() => void handleEdit(config)}
-                              title="Edit"
-                              className="rounded p-1.5 text-gray-500 hover:bg-gray-100 hover:text-amber-700 dark:text-gray-400 dark:hover:bg-gray-700 dark:hover:text-amber-400"
-                            >
-                              <Edit2 className="h-4 w-4" />
-                              Edit
-                            </button>
-                            <button type="button"
-                              onClick={() => setExpandedRow(expanded ? null : config.id)}
-                              aria-expanded={expanded} aria-label={`More actions for ${config.name}`}
-                              className="rounded-md border border-border bg-surface-raised px-3 font-medium text-content-primary hover:bg-surface-hover">
-                              {expanded ? 'Less' : 'More'}
-                            </button>
-                            {expanded && (
-                              <div className="flex w-full flex-wrap justify-end gap-1 border-t border-border pt-2 max-md:justify-start">
-                              <button
-                                onClick={() => handleLinkTicket(config)}
-                                title="Change / issue tickets"
-                                className="rounded p-1.5 text-gray-500 hover:bg-gray-100 hover:text-indigo-600 dark:text-gray-400 dark:hover:bg-gray-700 dark:hover:text-indigo-400"
-                              >
-                                <Ticket className="h-4 w-4" /> Tickets
-                              </button>
-                              {config.status === 'DRAFT' && (
-                                <button
-                                  onClick={() => setApprovalConfig(config)}
-                                  title="Submit for approval"
-                                  className="rounded p-1.5 text-gray-500 hover:bg-gray-100 hover:text-amber-700 dark:text-gray-400 dark:hover:bg-gray-700 dark:hover:text-amber-400"
+                              {config.status === 'DEPLOYMENT_FAILED' && config.lastDeployError && (
+                                <div
+                                  className="mt-1 max-w-xs text-xs text-red-600 dark:text-red-400 line-clamp-2"
+                                  title={config.lastDeployError}
                                 >
-                                  <Send className="h-4 w-4" /> Submit for approval
-                                </button>
-                            )}
-                            <button
-                              onClick={() => setReviewsConfig(config)}
-                              title="Reviews & comments"
-                              className="rounded p-1.5 text-gray-500 hover:bg-gray-100 hover:text-indigo-600 dark:text-gray-400 dark:hover:bg-gray-700 dark:hover:text-indigo-400"
-                            >
-                              <GitPullRequest className="h-4 w-4" /> Reviews
-                            </button>
-                            <button
-                              onClick={() => void handleDeploy(config)}
-                              disabled={!!blockedReason || rowBusy}
-                              title={
-                                approvalSummaries[config.id]
-                                  ? `${blockedReason ?? 'Deploy'} · Approved ${approvalSummaries[config.id].approved}/${approvalSummaries[config.id].total}`
-                                  : blockedReason ?? 'Deploy'
-                              }
-                              aria-disabled={!!blockedReason || rowBusy}
-                              className="rounded p-1.5 text-gray-500 hover:bg-gray-100 hover:text-indigo-600 disabled:opacity-40 disabled:hover:bg-transparent dark:text-gray-400 dark:hover:bg-gray-700 dark:hover:text-indigo-400"
-                            >
-                              {rowBusy && busy?.action === 'deploy' ? (
-                                <Loader2 className="h-4 w-4 animate-spin" />
-                              ) : (
-                                <Rocket className="h-4 w-4" />
-                              )} Deploy
-                            </button>
-                            <button
-                              onClick={() => void handleDuplicate(config)}
-                              disabled={rowBusy}
-                              title="Duplicate"
-                              className="rounded p-1.5 text-gray-500 hover:bg-gray-100 hover:text-green-600 disabled:opacity-50 dark:text-gray-400 dark:hover:bg-gray-700 dark:hover:text-green-400"
-                            >
-                              <Copy className="h-4 w-4" /> Duplicate
-                            </button>
-                            <button
-                              onClick={() => void handleDelete(config)}
-                              disabled={rowBusy || config.status !== 'DRAFT'}
-                              title={config.status === 'DRAFT' ? 'Delete' : 'Only drafts can be deleted'}
-                              className="rounded p-1.5 text-gray-500 hover:bg-gray-100 hover:text-red-600 disabled:opacity-40 dark:text-gray-400 dark:hover:bg-gray-700 dark:hover:text-red-400"
-                            >
-                              <Trash2 className="h-4 w-4" /> Delete
-                            </button>
-                            {blockedReason && <p className="w-full text-xs text-content-secondary">{blockedReason}</p>}
-                            </div>
-                            )}
-                          </div>
-                        </td>
-                      </tr>
-                    )
-                  })}
-                </tbody>
-              </table>
+                                  {config.lastDeployError}
+                                </div>
+                              )}
+                            </td>
+                            <td className="px-4 py-4 text-sm text-gray-500 dark:text-gray-400">
+                              <span className="config-meta-label">Version </span>v{config.version}
+                            </td>
+                            <td className="px-4 py-4 text-sm text-gray-500 dark:text-gray-400">
+                              <span className="config-meta-label">Updated </span>{new Date(config.updatedAt).toLocaleDateString()}
+                            </td>
+                            <td className="px-4 py-4">
+                              <ConfigActionsMenu config={config} busy={busy}
+                                actions={buildRowActions({ config, blockedReason, available, busy: rowBusy,
+                                  approvalSummary: approvalSummaries[config.id] })}
+                                onAction={id => void byId[id]?.(config)} />
+                            </td>
+                          </tr>
+                        )
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              )}
             </div>
-          )}
-        </div>
 
-        {/* Pagination */}
-        {!isLoading && !listError && filteredConfigs.length > 0 && (
-          <Pagination
-            page={currentPage}
-            pageSize={pageSize}
-            totalItems={filteredConfigs.length}
-            onPageChange={setPage}
-            onPageSizeChange={setPageSize}
-          />
+            {/* Pagination */}
+            {!isLoading && !listError && filteredConfigs.length > 0 && (
+              <Pagination
+                page={currentPage}
+                pageSize={pageSize}
+                totalItems={filteredConfigs.length}
+                onPageChange={setPage}
+                onPageSizeChange={setPageSize}
+              />
+            )}
+
+            {/* Deploy prerequisites hint */}
+            <div className="flex items-start gap-2 text-xs text-gray-500 dark:text-gray-400">
+              <ShieldCheck className="mt-0.5 h-4 w-4 flex-shrink-0" />
+              <span>
+                Deployment requires an approved configuration, an assigned environment, and a registered
+                connection. Validate early and submit for approval when ready.
+              </span>
+            </div>
+          </>
         )}
-
-        {/* Deploy prerequisites hint */}
-        <div className="flex items-start gap-2 text-xs text-gray-500 dark:text-gray-400">
-          <ShieldCheck className="mt-0.5 h-4 w-4 flex-shrink-0" />
-          <span>
-            Deployment requires an approved configuration, an assigned environment, and a registered
-            connection. Validate early and submit for approval when ready.
-          </span>
-        </div>
       </div>
 
       {/* Approval submission dialog (shared platform component) */}
@@ -1326,7 +1263,8 @@ const AppConfigTypeSurface: React.FC = () => {
         creatorId={approvalConfig?.createdBy?.id}
         fetchUsers={fetchUsers}
         fetchTags={fetchTags}
-        initialSelectedEnvironments={approvalConfig?.tags?.map((t) => t.tagId) ?? []}
+        key={approvalConfig?.id}
+        initialSelectedEnvironments={approvalConfig?.reviewEnvironmentIds?.length ? approvalConfig.reviewEnvironmentIds : approvalConfig?.tags?.map(t => t.tagId) ?? []}
       />
 
       {/* Reviews drawer (GitHub-PR-style review pipeline) */}
@@ -1344,6 +1282,7 @@ const AppConfigTypeSurface: React.FC = () => {
       {/* Read-only details modal with the same row actions in its footer. */}
       <ConfigDetailsModal
         config={detailsConfig}
+        busy={busy}
         onClose={() => setDetailsConfig(null)}
         onValidate={handleValidate}
         onEdit={handleEdit}

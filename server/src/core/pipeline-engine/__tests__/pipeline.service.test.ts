@@ -151,3 +151,36 @@ describe('PipelineService.buildPipelineContext — permissions snapshot (R3)', (
     expect(mockQueryRaw).not.toHaveBeenCalled()
   })
 })
+
+describe('saved configuration environments', () => {
+  const tags = [{ tagId: 'test' }, { tagId: 'stage' }]
+  it('validates each saved environment and labels a failure on the second', async () => {
+    const update = jest.fn()
+    const db = {
+      configurationCanvas: { findUniqueOrThrow: async () => ({ ...canvas, status: 'DRAFT', sections: [], tags }), update },
+      user: { findUniqueOrThrow: async () => ({ id: 'u' }) },
+      tag: { findFirst: jest.fn().mockResolvedValueOnce({ id: 'test', name: 'Test' }).mockResolvedValueOnce({ id: 'stage', name: 'Stage' }) },
+    }
+    const validate = jest.fn()
+      .mockResolvedValueOnce({ valid: true, errors: [], warnings: [{ message: 'Review' }] })
+      .mockResolvedValueOnce({ valid: false, errors: [{ message: 'Invalid' }], warnings: [] })
+    const svc = new PipelineService(db as any, () => ({ validate } as any), jest.fn())
+    jest.spyOn(svc as any, 'buildPipelineContext').mockImplementation((...args) => ({ environment: args[2] }))
+    const result = await svc.validate('c', 'u')
+    expect(validate.mock.calls.map(([ctx]) => ctx.environment.id)).toEqual(['test', 'stage'])
+    expect(db.tag.findFirst).toHaveBeenCalledWith(expect.objectContaining({ where: { id: 'stage', customerId: CUSTOMER } }))
+    expect(result).toMatchObject({ valid: false, errors: [{ message: '[Stage] Invalid' }], warnings: [{ message: '[Test] Review' }] })
+    expect(update).toHaveBeenLastCalledWith({ where: { id: 'c' }, data: { status: 'VALIDATION_FAILED' } })
+  })
+
+  it('rejects unassigned and unreviewed environments before queuing', async () => {
+    const db = { configurationCanvas: { findUniqueOrThrow: async () => ({
+      status: 'APPROVED', tags, approvals: [{ environments: [tags[0]] }],
+    }) } }
+    const enqueue = jest.fn()
+    const svc = new PipelineService(db as any, () => null, enqueue)
+    await expect(svc.deploy('c', 'prod', 'u')).rejects.toThrow(/not assigned/)
+    await expect(svc.deploy('c', 'stage', 'u')).rejects.toThrow(/not included/)
+    expect(enqueue).not.toHaveBeenCalled()
+  })
+})

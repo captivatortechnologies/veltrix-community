@@ -68,30 +68,51 @@ export class PipelineService {
       return { valid: true, errors: [], warnings: [] }
     }
 
-    const user = await this.db.user.findUniqueOrThrow({ where: { id: userId } })
-    const snapshot = this.buildCanvasSnapshot(canvas)
-    const environment = await this.resolveEnvironment(canvas)
-    const ctx = await this.buildPipelineContext(canvas, snapshot, environment, user)
-
-    // Best-effort: give validate the same connection deploy will use, so a
-    // validator can do LIVE checks (e.g. verify referenced ids exist in the
-    // target system). If nothing is registered, validate runs static-only.
     try {
-      const conn = await resolveConnectionForConfigType(
-        canvas.customerId,
-        canvas.toolType,
-        canvas.entityType,
-        { environmentId: environment.id },
-      )
-      ctx.component = conn.component
-      ctx.credential = conn.credential
-    } catch {
-      // best-effort — validate stays static-only if resolution fails
-    }
+      const user = await this.db.user.findUniqueOrThrow({ where: { id: userId } })
+      const result: ValidationResult = { valid: true, errors: [], warnings: [] }
+      const ids = [...new Set(canvas.tags.map(t => t.tagId))]
+      // Resolve references and credentials independently. Only unassigned drafts use static defaults.
+      for (const tagId of ids.length ? ids : [undefined]) {
+        const environment = tagId === undefined
+          ? { id: 'default', name: 'default' }
+          : await this.db.tag.findFirst({
+              where: { id: tagId, customerId: canvas.customerId },
+              select: { id: true, name: true },
+            })
+        if (!environment) throw new Error('A saved environment is unavailable. Review the configuration.')
+        const snapshot = this.buildCanvasSnapshot(canvas)
+        const ctx = await this.buildPipelineContext(canvas, snapshot, environment, user)
 
-    try {
-      ctx.canvas = await resolveReferences(this.db, canvas.customerId, environment.id, snapshot)
-      const result = await handlers.validate(ctx)
+        // Best-effort: give validate the same connection deploy will use, so a
+        // validator can do LIVE checks (e.g. verify referenced ids exist in the
+        // target system). If nothing is registered, validate runs static-only.
+        try {
+          const conn = await resolveConnectionForConfigType(
+            canvas.customerId,
+            canvas.toolType,
+            canvas.entityType,
+            { environmentId: environment.id },
+          )
+          ctx.component = conn.component
+          ctx.credential = conn.credential
+        } catch {
+          // best-effort — validate stays static-only if resolution fails
+        }
+
+        const prefix = ids.length > 1 ? '[' + environment.name + '] ' : ''
+        let outcome: ValidationResult
+        try {
+          ctx.canvas = await resolveReferences(this.db, canvas.customerId, environment.id, snapshot)
+          outcome = await handlers.validate(ctx)
+        } catch (error) {
+          if (!prefix || !(error instanceof Error)) throw error
+          throw new Error(prefix + error.message)
+        }
+        result.valid = result.valid && outcome.valid
+        result.errors.push(...outcome.errors.map(issue => ({ ...issue, message: prefix + issue.message })))
+        result.warnings.push(...outcome.warnings.map(issue => ({ ...issue, message: prefix + issue.message })))
+      }
 
       await this.db.configurationCanvas.update({
         where: { id: canvasId },
@@ -144,8 +165,9 @@ export class PipelineService {
     }
 
     // Check environment policy for approval requirements
-    const policy = await this.getEnvironmentPolicy(canvas)
-    if (policy && !policy.requireApproval) {
+    const saved = canvas.tags.map(t => t.tagId)
+    const policies = await Promise.all(saved.map(id => this.getEnvironmentPolicyById(id, canvas.customerId, canvas.toolType)))
+    if (policies.length && policies.every(p => p?.requireApproval === false)) {
       // Auto-approve if policy says no approval needed
       await this.db.configurationCanvas.update({
         where: { id: canvasId },
@@ -169,9 +191,11 @@ export class PipelineService {
           },
         })
 
-        if (approver.environmentTagIds.length > 0) {
+        const targets = approver.environmentTagIds.length ? approver.environmentTagIds : saved
+        if (saved.length && targets.some(id => !saved.includes(id))) throw new Error('Environment is not assigned to this configuration')
+        if (targets.length > 0) {
           await tx.configurationCanvasApprovalEnvironment.createMany({
-            data: approver.environmentTagIds.map((tagId) => ({
+            data: targets.map((tagId) => ({
               approvalId: approval.id,
               tagId,
             })),
@@ -271,9 +295,18 @@ export class PipelineService {
       include: {
         sections: { include: { fields: true } },
         tags: true,
+        approvals: { select: { environments: { select: { tagId: true } } } },
         history: { orderBy: { version: 'desc' }, take: 1 },
       },
     })
+
+    const reviewed = canvas.approvals?.flatMap(a => a.environments.map(e => e.tagId)) ?? []
+    if (canvas.tags?.length && !canvas.tags.some(t => t.tagId === environmentId)) {
+      throw new Error('Deployment target is not assigned to this configuration')
+    }
+    if (reviewed.length && !reviewed.includes(environmentId)) {
+      throw new Error('Deployment target was not included in the review')
+    }
 
     // APPROVED is the normal gate. DEPLOYED re-deploys the same config, and
     // DEPLOYMENT_FAILED / ROLLED_BACK let a failed or reverted deploy be retried
@@ -647,15 +680,6 @@ export class PipelineService {
       platform: createPlatformDataApi(this.db, canvas.customerId),
       permissions: await resolvePermissionSnapshotForUser(user.id),
     }
-  }
-
-  private async resolveEnvironment(canvas: any): Promise<EnvironmentRef> {
-    const canvasTags = canvas.tags || []
-    if (canvasTags.length > 0) {
-      const tag = await this.db.tag.findUnique({ where: { id: canvasTags[0].tagId } })
-      if (tag) return { id: tag.id, name: tag.name }
-    }
-    return { id: 'default', name: 'default' }
   }
 
   private async getEnvironmentPolicy(canvas: any) {

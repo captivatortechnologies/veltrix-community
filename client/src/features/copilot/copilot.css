@@ -14,3 +14,26 @@
     padding-right: 460px;
   }
 }
+
+@keyframes copilot-enter {
+  from { transform: translateX(32px); opacity: 0; }
+  to { transform: translateX(0); opacity: 1; }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .copilot-panel {
+    animation: copilot-enter 210ms cubic-bezier(0.22, 1, 0.36, 1);
+  }
+}
+
+/* Ease the space reserved beside the panel only on layouts that share the viewport. */
+@media (min-width: 1280px) and (prefers-reduced-motion: no-preference) {
+  .configuration-dialog:has([data-copilot-open]) {
+    transition: margin-right 210ms ease-out, max-width 210ms ease-out;
+  }
+
+  .version-dialog-layout:has([data-copilot-open]),
+  .review-drawer-layout:has(header > [data-copilot-open]) {
+    transition: padding-right 210ms ease-out;
+  }
+}

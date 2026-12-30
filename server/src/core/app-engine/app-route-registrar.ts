@@ -195,6 +195,24 @@ export async function registerAppRoutes(
             events: createAppEventPublisher(manifest.id),
             hasPermission: (resource: string, action: string) =>
               hasAppPermission(permissionAppId, resource, action),
+            // Offer metadata only for the tenant's registered Auth0 targets.
+            // Recheck the binding before each directory read, including cached tokens.
+            ...(manifest.id === 'auth0' ? {
+              canReadDirectorySources: hasPermission('credential', 'read'),
+              directorySources: async (request: FastifyRequest) => {
+                const customerId = request.user?.customerId
+                if (!customerId) return []
+                const tool = { name: 'Auth0', isActive: true }
+                return prisma.credential.findMany({
+                  where: {
+                    customerId, tool,
+                    components: { some: { customerId, tool, type: { has: 'auth0-tenant' } } },
+                  },
+                  select: { id: true, name: true, endpoint: true, updatedAt: true },
+                  orderBy: { name: 'asc' },
+                })
+              },
+            } : {}),
             // First-class credential seam (replaces apps re-implementing the
             // platform's AES-GCM decrypt + raw Credential reads). Resolves a
             // tenant Connection (a Credential row) by id to its DECRYPTED secret

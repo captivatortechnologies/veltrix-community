@@ -9,7 +9,9 @@
 // later send is a logged no-op.
 // ========================================================================
 
-import { createTimeoutMiddleware } from '../timeout.middleware'
+import Fastify from 'fastify'
+import { errorHandler } from '../errorHandler'
+import { decorateTimeout, createTimeoutMiddleware } from '../timeout.middleware'
 import { loggerService } from '../../module/logger/logger.service'
 
 jest.mock('../../module/logger/logger.service', () => ({
@@ -99,5 +101,48 @@ describe('createTimeoutMiddleware — single-response guard', () => {
 
     expect(reply.status).not.toHaveBeenCalledWith(408)
     expect(rawSendSpy).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('request errors with the timeout guard', () => {
+  it.each(['throw', 'send', 'serialization'])('returns a %s error response instead of suppressing Fastify error-handler sends', async (failure) => {
+    const app = Fastify()
+    app.setErrorHandler(errorHandler)
+    decorateTimeout(app)
+    app.addHook('onRequest', createTimeoutMiddleware({ default: 100 }))
+    app.get('/broken', async (_request, reply) => {
+      if (failure === 'send') return reply.send(new Error('database read failed'))
+      if (failure === 'serialization') return { unsupported: BigInt(1) }
+      throw new Error('database read failed')
+    })
+    const address = await app.listen({ host: '127.0.0.1', port: 0 })
+    try {
+      const response = await fetch(`${address}/broken`, { signal: AbortSignal.timeout(1000) })
+      expect(response.status).toBe(500)
+      expect((await response.json() as { message: string }).message).toBe('An internal server error occurred')
+    } finally {
+      await app.close()
+    }
+  })
+
+  it('still suppresses a handler error after the timeout response has been sent', async () => {
+    const app = Fastify()
+    app.setErrorHandler(errorHandler)
+    decorateTimeout(app)
+    app.addHook('onRequest', createTimeoutMiddleware({ default: 20 }))
+    app.get('/slow', async () => {
+      await new Promise(resolve => setTimeout(resolve, 80))
+      throw new Error('late database error')
+    })
+    const address = await app.listen({ host: '127.0.0.1', port: 0 })
+    try {
+      const response = await fetch(`${address}/slow`, { signal: AbortSignal.timeout(1000) })
+      expect(response.status).toBe(408)
+      await response.json()
+      await new Promise(resolve => setTimeout(resolve, 100))
+      expect(loggerService.error).not.toHaveBeenCalledWith('Server error:', expect.objectContaining({ error: 'late database error' }))
+    } finally {
+      await app.close()
+    }
   })
 })
