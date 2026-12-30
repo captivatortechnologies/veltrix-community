@@ -1,3 +1,4 @@
+import { canValidate } from './validationStatus'
 import { RotateCcw } from 'lucide-react'
 import { useReviewLink } from './reviews/useReviewLink'
 import './pipelineList.css'
@@ -463,6 +464,7 @@ const AppPipelinePage: React.FC = () => {
 
   const handleValidate = useCallback(
     async (config: ConfigurationCanvasListItem) => {
+      if (!canValidate(config.status)) return
       setBusy({ id: config.id, action: 'validate' })
       try {
         const result = await validateCanvas(config.id)
@@ -473,9 +475,10 @@ const AppPipelinePage: React.FC = () => {
         toast.error(err instanceof Error ? err.message : 'Validation failed')
       } finally {
         setBusy(null)
+        await fetchConfigurations()
       }
     },
-    [toast],
+    [toast, fetchConfigurations],
   )
 
   const handleDeploy = useCallback((config: ConfigurationCanvasListItem) => {
@@ -905,9 +908,11 @@ const AppPipelinePage: React.FC = () => {
                                 widthClassName="w-64"
                                 floating
                               >
-                                <DropdownMenuItem icon={<CheckCircle2 size={16} />} disabled={rowBusy} onSelect={() => void handleValidate(config)}>
-                                  Validate
-                                </DropdownMenuItem>
+                                {canValidate(config.status) && (
+                                  <DropdownMenuItem icon={<CheckCircle2 size={16} />} disabled={rowBusy} onSelect={() => void handleValidate(config)}>
+                                    Validate
+                                  </DropdownMenuItem>
+                                )}
                                 <DropdownMenuItem icon={<Edit2 size={16} />} disabled={rowBusy} onSelect={() => handleEdit(config)}>
                                   Edit
                                 </DropdownMenuItem>

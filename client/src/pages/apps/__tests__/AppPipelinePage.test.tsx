@@ -278,6 +278,19 @@ describe('AppPipelinePage', () => {
     expect(screen.queryByText('Strict Policy')).not.toBeInTheDocument()
   })
 
+  it.each(['DEPLOYED', 'APPROVED', 'VALIDATION_PENDING', 'PENDING_APPROVAL'])(
+    'does not offer draft validation for %s',
+    async (status) => {
+      api.getAll.mockResolvedValue([{ ...draftHostGroup, status }])
+      renderPage()
+      await screen.findByText('Windows Servers')
+      await userEvent.click(screen.getByRole('button', { name: 'More actions for Windows Servers' }))
+      await screen.findByRole('menu')
+      expect(screen.queryByRole('menuitem', { name: /^Validate/ })).toBeNull()
+      expect(resources.validateCanvas).not.toHaveBeenCalled()
+    },
+  )
+
   it('validates a configuration and shows the results panel', async () => {
     api.getAll.mockResolvedValue([draftHostGroup])
     ;(resources.validateCanvas as Mock).mockResolvedValue({

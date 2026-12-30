@@ -2,9 +2,8 @@ import crypto from 'crypto'
 import { encrypt, decrypt, isEncrypted, encryptFields, decryptFields } from '../encryption'
 
 // Reproduce the legacy AES-256-CBC scheme (key = sha256(key), 16-byte IV) to
-// prove backward-compatible reads. jest.setup.ts sets ENCRYPTION_KEY for tests,
-// so the util's RESOLVED_KEY is exactly this value.
-const TEST_KEY = 'test-only-encryption-key-do-not-use-outside-tests'
+// prove backward-compatible reads with the key supplied by CI or the Jest fallback.
+const TEST_KEY = process.env.ENCRYPTION_KEY || 'test-only-encryption-key-never-used-outside-jest'
 function legacyCbcEncrypt(text: string): string {
   const key = crypto.createHash('sha256').update(TEST_KEY).digest()
   const iv = crypto.randomBytes(16)

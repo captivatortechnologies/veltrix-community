@@ -1,3 +1,4 @@
+import { canValidate } from './validationStatus'
 // ========================================================================
 // AppConfigTypePage — the GENERIC, manifest-driven Configuration Canvas
 // authoring surface. Routed at /apps/:appId/config/:configTypeId, it lets a
@@ -766,6 +767,7 @@ const AppConfigTypeSurface: React.FC = () => {
 
   const handleValidate = useCallback(
     async (config: ConfigurationCanvasListItem) => {
+      if (!canValidate(config.status)) return
       setBusy({ id: config.id, action: 'validate' })
       try {
         const result = await validateCanvas(config.id)
@@ -776,9 +778,10 @@ const AppConfigTypeSurface: React.FC = () => {
         toast.error(err instanceof Error ? err.message : 'Validation failed')
       } finally {
         setBusy(null)
+        await fetchConfigurations()
       }
     },
-    [toast],
+    [toast, fetchConfigurations],
   )
 
   const handleDeploy = useCallback((config: ConfigurationCanvasListItem) => {
@@ -1182,19 +1185,21 @@ const AppConfigTypeSurface: React.FC = () => {
                         </td>
                         <td className="px-4 py-4">
                           <div className="flex flex-wrap items-center justify-end gap-1.5 max-md:justify-start [&_button]:inline-flex [&_button]:min-h-10 [&_button]:items-center [&_button]:gap-1.5 [&_button]:text-sm">
-                            <button
-                              onClick={() => void handleValidate(config)}
-                              disabled={rowBusy}
-                              title="Validate"
-                              className="rounded p-1.5 text-gray-500 hover:bg-gray-100 hover:text-indigo-600 disabled:opacity-50 dark:text-gray-400 dark:hover:bg-gray-700 dark:hover:text-indigo-400"
-                            >
-                              {rowBusy && busy?.action === 'validate' ? (
-                                <Loader2 className="h-4 w-4 animate-spin" />
-                              ) : (
-                                <CheckCircle2 className="h-4 w-4" />
-                              )}
-                              Validate
-                            </button>
+                            {canValidate(config.status) && (
+                              <button
+                                onClick={() => void handleValidate(config)}
+                                disabled={rowBusy}
+                                title="Validate"
+                                className="rounded p-1.5 text-gray-500 hover:bg-gray-100 hover:text-indigo-600 disabled:opacity-50 dark:text-gray-400 dark:hover:bg-gray-700 dark:hover:text-indigo-400"
+                              >
+                                {rowBusy && busy?.action === 'validate' ? (
+                                  <Loader2 className="h-4 w-4 animate-spin" />
+                                ) : (
+                                  <CheckCircle2 className="h-4 w-4" />
+                                )}
+                                Validate
+                              </button>
+                            )}
                             <button
                               onClick={() => void handleEdit(config)}
                               title="Edit"

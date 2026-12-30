@@ -149,7 +149,11 @@ export const pipelineController = {
     } catch (error) {
       loggerService.error('Error validating canvas:', error)
       if (error instanceof Error && error.message.includes('must be in DRAFT')) {
-        return reply.status(400).send({ error: error.message })
+        return reply.status(400).send({
+          error: error.message.endsWith('Current: DEPLOYED')
+            ? 'This configuration is already deployed. Duplicate it to validate a new draft.'
+            : 'This configuration changed. Only drafts and failed validations can be validated.',
+        })
       }
       reply.status(500).send({ error: 'Error validating canvas' })
     }

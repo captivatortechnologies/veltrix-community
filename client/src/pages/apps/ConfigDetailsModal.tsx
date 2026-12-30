@@ -1,3 +1,4 @@
+import { canValidate } from './validationStatus'
 import { Copilot } from '@/features/copilot/Copilot'
 import { RemovedGroupDrift } from './RemovedGroupDrift'
 import { usePermissions } from '@/hooks/usePermissions'
@@ -333,7 +334,7 @@ export const ConfigDetailsModal: React.FC<ConfigDetailsModalProps> = ({
             </button>
           </div>
           <div id="configuration-actions" className={`${expandedActions ? 'flex' : 'hidden'} max-h-[28dvh] flex-wrap items-center gap-2 overflow-y-auto sm:flex sm:max-h-[23dvh]`}>
-            {onValidate && (
+            {onValidate && canValidate(config.status) && (
               <button onClick={act(onValidate)} className={`${BTN} ${GHOST}`}>
                 <CheckCircle2 className="h-4 w-4" /> Validate
               </button>
