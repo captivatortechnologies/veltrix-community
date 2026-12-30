@@ -31,7 +31,7 @@ jest.mock('../../../db', () => ({
   __esModule: true,
   default: {
     component: { findMany: jest.fn() },
-    credential: { findFirst: jest.fn() },
+    credential: { findMany: jest.fn() },
     componentConnectivity: { findUnique: jest.fn() },
     user: { findUnique: jest.fn() },
   },
@@ -52,7 +52,7 @@ jest.mock('../../logger/logger.service', () => ({
 
 const mockPrisma = prisma as unknown as {
   component: { findMany: jest.Mock }
-  credential: { findFirst: jest.Mock }
+  credential: { findMany: jest.Mock }
   componentConnectivity: { findUnique: jest.Mock }
   user: { findUnique: jest.Mock }
 }
@@ -172,7 +172,7 @@ describe('runService.runHandler', () => {
     writeSandboxApp()
 
     mockPrisma.component.findMany.mockResolvedValue([SANDBOX_COMPONENT])
-    mockPrisma.credential.findFirst.mockResolvedValue(null)
+    mockPrisma.credential.findMany.mockResolvedValue([])
     mockPrisma.componentConnectivity.findUnique.mockResolvedValue(null)
     mockPrisma.user.findUnique.mockResolvedValue(null)
     mockRecordAuditEvent.mockResolvedValue(undefined)
@@ -325,9 +325,10 @@ describe('runService.runHandler', () => {
 
   it('guarantees null credential/connectivityProvider unless sandbox-tagged (never production secrets)', async () => {
     // Simulates a tenant whose ONLY credential for the tool is a production
-    // one (untagged): the tag-restricted query returns null, so the handler
+    // one (untagged): the tag-restricted query returns no matches, so the handler
     // must see credential === null.
-    mockPrisma.credential.findFirst.mockResolvedValue(null)
+    mockPrisma.component.findMany.mockResolvedValue([{ ...SANDBOX_COMPONENT, credentialId: 'untagged' }])
+    mockPrisma.credential.findMany.mockResolvedValue([])
     mockPrisma.componentConnectivity.findUnique.mockResolvedValue({
       id: 'conn-1',
       status: 'ACTIVE',
@@ -355,20 +356,46 @@ describe('runService.runHandler', () => {
 
     // The credential query itself was tag-restricted — production
     // credentials are unreachable by construction, not by filtering.
-    const credentialWhere = mockPrisma.credential.findFirst.mock.calls[0][0].where
+    const credentialWhere = mockPrisma.credential.findMany.mock.calls[0][0].where
+    expect(mockPrisma.credential.findMany).toHaveBeenCalledTimes(1)
+    expect(credentialWhere.id).toBe('untagged')
     expect(credentialWhere.tags.some.tag.name).toBe(SANDBOX_TAG_NAME)
     expect(credentialWhere.toolId).toBe(SANDBOX_COMPONENT.toolId)
   })
 
+  it('only lists compatible targets and omits credential bindings', async () => {
+    mockPrisma.component.findMany.mockResolvedValue([
+      { ...SANDBOX_COMPONENT, credentialId: 'private' },
+      { ...SANDBOX_COMPONENT, id: 'other', type: ['other-tool'] },
+    ])
+    expect(await runService.listTargets(makeSandbox())).toEqual([{
+      id: COMPONENT_ID, hostname: SANDBOX_COMPONENT.hostname, port: '443', configTypeIds: ['policies'],
+    }])
+    expect(mockPrisma.component.findMany.mock.calls[0][0].where).toMatchObject({
+      customerId: CUSTOMER_ID, tags: { some: { tag: { name: SANDBOX_TAG_NAME, customerId: CUSTOMER_ID } } },
+    })
+  })
+
+  it('requires an explicit choice for ambiguous targets or unbound credentials', async () => {
+    mockPrisma.component.findMany.mockResolvedValue([SANDBOX_COMPONENT, { ...SANDBOX_COMPONENT, id: 'other' }])
+    await expect(runService.runHandler(makeSandbox(), runBody({ handler: 'healthCheck' }), null))
+      .rejects.toThrow(/componentId/)
+    expect(mockPrisma.credential.findMany).not.toHaveBeenCalled()
+    mockPrisma.credential.findMany.mockResolvedValue([{ id: 'a' }, { id: 'b' }])
+    await expect(runService.runHandler(makeSandbox(), runBody({ handler: 'healthCheck', componentId: COMPONENT_ID }), null))
+      .rejects.toThrow(/Multiple sandbox credentials/)
+  })
+
   it('passes a sandbox-tagged credential through when one exists', async () => {
-    mockPrisma.credential.findFirst.mockResolvedValue({
+    mockPrisma.component.findMany.mockResolvedValue([{ ...SANDBOX_COMPONENT, credentialId: 'cred-sandbox' }])
+    mockPrisma.credential.findMany.mockResolvedValue([{
       id: 'cred-sandbox',
       name: 'mock edr creds',
       username: 'dev',
       password: 'dev-password',
       apiToken: 'dev-token',
       certificate: null,
-    })
+    }])
 
     const response = await runService.runHandler(
       makeSandbox(),
@@ -377,6 +404,12 @@ describe('runService.runHandler', () => {
     )
 
     const result = response.result as Record<string, unknown>
+    expect(mockPrisma.credential.findMany.mock.calls[0][0].where).toMatchObject({
+      id: 'cred-sandbox', customerId: CUSTOMER_ID, toolId: SANDBOX_COMPONENT.toolId,
+      tags: { some: { tag: { name: SANDBOX_TAG_NAME, customerId: CUSTOMER_ID } } },
+    })
+    expect(result.component).toEqual(SANDBOX_COMPONENT)
+    expect(result.platformComponents).toEqual([SANDBOX_COMPONENT])
     expect(result.credential).toEqual(
       expect.objectContaining({ id: 'cred-sandbox', username: 'dev' }),
     )

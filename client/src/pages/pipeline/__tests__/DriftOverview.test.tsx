@@ -1,3 +1,4 @@
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import React from 'react'
 import { render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
@@ -7,6 +8,8 @@ import DriftOverview from '../DriftOverview'
 import { pipelineApi } from '../../../components/shared/Pipeline'
 import type { PaginatedResponse, DriftRecord } from '../../../components/shared/Pipeline'
 import { ToastProvider } from '../../../components/shared/Toast'
+
+vi.mock('../../../hooks/usePermissions', () => ({ usePermissions: () => ({ hasPermission: () => true }) }))
 
 vi.mock('../../../components/shared/Pipeline', async () => {
   const actual = await vi.importActual<typeof import('../../../components/shared/Pipeline')>(
@@ -72,7 +75,9 @@ const renderComponent = () =>
   render(
     <MemoryRouter initialEntries={['/pipeline/drift']}>
       <ToastProvider>
-        <DriftOverview />
+        <QueryClientProvider client={new QueryClient()}>
+          <DriftOverview />
+        </QueryClientProvider>
       </ToastProvider>
     </MemoryRouter>
   )
@@ -85,7 +90,7 @@ describe('DriftOverview', () => {
   it('renders loading state initially', () => {
     ;(pipelineApi.getDriftRecords as Mock).mockReturnValue(new Promise(() => {}))
     renderComponent()
-    expect(document.querySelector('.animate-spin')).toBeTruthy()
+    expect(screen.getByText('Loading drift records')).toBeTruthy()
   })
 
   it('renders drift records', async () => {
@@ -102,9 +107,9 @@ describe('DriftOverview', () => {
     renderComponent()
 
     await waitFor(() => {
-      expect(screen.getByText('critical')).toBeTruthy()
-      expect(screen.getByText('warning')).toBeTruthy()
-      expect(screen.getByText('info')).toBeTruthy()
+      expect(screen.getByText(/^critical$/i)).toBeTruthy()
+      expect(screen.getByText(/^warning$/i)).toBeTruthy()
+      expect(screen.getByText(/^info$/i)).toBeTruthy()
     })
   })
 
@@ -129,6 +134,20 @@ describe('DriftOverview', () => {
     await waitFor(() => {
       expect(screen.getByText('API failure')).toBeTruthy()
     })
+  })
+
+  it('filters all pages by severity and keeps acknowledged incidents visible', async () => {
+    const record = { ...mockDriftData.data[0], resolvedAction: 'acknowledged' }
+    vi.mocked(pipelineApi.getDriftRecords).mockResolvedValue({
+      ...mockDriftData, data: [record], severityCounts: { critical: 18, warning: 2, info: 0 },
+    })
+    renderComponent()
+    await userEvent.click(await screen.findByText('18'))
+    await waitFor(() => expect(pipelineApi.getDriftRecords).toHaveBeenCalledWith(
+      expect.objectContaining({ severity: 'critical', isResolved: false, page: 1 })
+    ))
+    expect(await screen.findByText('Acknowledged · Open')).toBeTruthy()
+    expect(screen.queryByText('Acknowledge')).toBeNull()
   })
 
   it('switches filter tabs', async () => {

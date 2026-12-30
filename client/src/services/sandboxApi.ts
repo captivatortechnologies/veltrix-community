@@ -179,6 +179,13 @@ export interface RunSandboxCanvasInput {
   sections?: Array<{ name: string; fields?: Record<string, unknown> }>
 }
 
+export interface SandboxTarget {
+  id: string
+  hostname: string
+  port: string
+  configTypeIds: string[]
+}
+
 export interface RunSandboxRequest {
   configTypeId: string
   handler: RunnableSandboxHandler
@@ -245,7 +252,33 @@ async function handleResponse<T>(response: Response): Promise<T> {
 // API (read + delete + run — the full sync dev loop lives in the Veltrix CLI)
 // ---------------------------------------------------------------------------
 
+export type CollectorCheck = {
+  key: string
+  at: string
+  source: 'file' | 'feed' | 'graph' | 'soc' | 'unknown'
+  state: 'matched' | 'changed' | 'failed'
+}
+
+export type CollectorRuntime = {
+  readiness?: Array<{
+    key: string
+    state: 'undeployed' | 'unregistered' | 'noTarget' | 'invalid' | 'missing' | 'configured'
+    targets: number
+    profiles: number
+  }>
+  broker: { state: 'confirmed' | 'starting' | 'stale' | 'unavailable' | 'off'; at: string | null }
+  lab: Pick<CollectorCheck, 'key' | 'at' | 'state'>[]
+}
+
 export const sandboxApi = {
+  collectorRuntime: async (): Promise<CollectorRuntime> => {
+    const res = await fetch(`${API_URL}/sandboxes/collector-runtime`, { headers: getAuthHeaders(), cache: 'no-store' })
+    return handleResponse<CollectorRuntime>(res)
+  },
+  collectorChecks: async (): Promise<CollectorCheck[]> => {
+    const res = await fetch(`${API_URL}/sandboxes/collector-checks`, { headers: getAuthHeaders(), cache: 'no-store' })
+    return handleResponse<CollectorCheck[]>(res)
+  },
   list: async (): Promise<Sandbox[]> => {
     const res = await fetch(`${API_URL}/sandboxes`, {
       headers: getAuthHeaders(),
@@ -322,6 +355,11 @@ export const sandboxApi = {
       throw new SandboxApiError(body.error || `Request failed: ${res.status}`, res.status)
     }
     return res.text()
+  },
+
+  targets: async (id: string): Promise<SandboxTarget[]> => {
+    const res = await fetch(`${API_URL}/sandboxes/${id}/targets`, { headers: getAuthHeaders() })
+    return handleResponse<SandboxTarget[]>(res)
   },
 
   run: async (id: string, body: RunSandboxRequest): Promise<RunSandboxResponse> => {

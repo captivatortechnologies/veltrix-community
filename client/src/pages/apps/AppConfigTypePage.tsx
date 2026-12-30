@@ -10,7 +10,11 @@
 // inside the same branded AppShell as the app's bundle pages.
 // ========================================================================
 
+import { DeployConfirmDialog } from './DeployConfirmDialog'
+import { useRunActivity } from './useRunActivity'
+import { RunActivity } from './RunActivity'
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useUnsavedChangesGuard } from '@/hooks/useUnsavedChangesGuard'
 import { Link, useParams, useSearchParams } from 'react-router-dom'
 import {
   Plus,
@@ -43,14 +47,17 @@ import type {
   ApprovalSubmissionData,
 } from '@/components/shared/ConfigurationCanvas'
 import { useApps } from '../../contexts/AppContext'
-import { appService } from '../../services/appService'
+import { useDeploymentTargets } from './useDeploymentTargets'
 import { getUser } from '../../services/authService'
 import { useToast } from '../../components/shared/Toast'
+import { useRollbackReview } from './useRollbackReview'
 import { useConfirmDialog } from '../../components/shared/ConfirmationDialog'
 import { AppShell, buildAppNavItems } from './AppShell'
 import { AppBundleTab } from './AppBundleTab'
 import type { AppPageDeclaration } from '../../../../shared/types/app'
-import { FilterBar, SortSelect, Pagination } from '@/components/shared'
+import { ConfigurationFilters, EnvironmentLabels } from './ConfigurationFilters'
+import { matchesConfiguration } from './configurationSearch'
+import { Pagination } from '@/components/shared'
 import { ReviewsDrawer } from './reviews/ReviewsDrawer'
 import { ConfigDetailsModal } from './ConfigDetailsModal'
 import { Modal } from '@/components/shared/Modal/Modal'
@@ -67,14 +74,10 @@ import {
 import {
   validateCanvas,
   deployCanvas,
-  pollDeployment,
-  getLatestSucceededDeployment,
   rollbackDeployment,
-  fetchComponents,
   fetchTags,
   fetchUsers,
   type CanvasValidationResult,
-  type PlatformComponent,
   type PlatformTag,
 } from './appConfigResources'
 
@@ -331,11 +334,13 @@ const AppConfigTypeSurface: React.FC = () => {
   const [viewMode, setViewMode] = useState<ViewMode>('list')
   const [configurations, setConfigurations] = useState<ConfigurationCanvasListItem[]>([])
   const [isLoading, setIsLoading] = useState(true)
+  const [listError, setListError] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
 
   // Editor state
   const [selectedConfig, setSelectedConfig] = useState<ConfigurationCanvasListItem | null>(null)
   const [initialSections, setInitialSections] = useState<ConfigSection[]>([])
+  const [dirty, setDirty] = useState(false)
   const [configName, setConfigName] = useState('')
   const [editorLoading, setEditorLoading] = useState(false)
 
@@ -344,8 +349,9 @@ const AppConfigTypeSurface: React.FC = () => {
   const [selectedTagIds, setSelectedTagIds] = useState<string[]>([])
 
   // Connections
-  const [componentTypes, setComponentTypes] = useState<string[]>([])
-  const [components, setComponents] = useState<PlatformComponent[]>([])
+  const { components, descriptions, componentTypesByEntity, targetBlock, failed: targetsFailed, retry: retryTargets } =
+    useDeploymentTargets(appId, ready)
+  const componentTypes = useMemo(() => componentTypesByEntity[configTypeId] ?? [], [componentTypesByEntity, configTypeId])
 
   // Canvas template + defaults — drives the item spec (itemLabel / identityField /
   // repeatable / minItems / maxItems) and the `createItem` factory passed to
@@ -373,7 +379,9 @@ const AppConfigTypeSurface: React.FC = () => {
   const [detailsConfig, setDetailsConfig] = useState<ConfigurationCanvasListItem | null>(null)
   // Deploy failure surfaced as a dismissable modal (also persisted on the config
   // + recorded in Review History), so the full reason is readable, not a fleeting toast.
-  const [deployError, setDeployError] = useState<{ name: string; message: string } | null>(null)
+  const { trackRun, runs, dismiss } = useRunActivity()
+  const [deployRequest, setDeployRequest] = useState<ConfigurationCanvasListItem | null>(null)
+  const [deployError, setDeployError] = useState<{ title?: string; name: string; message: string } | null>(null)
   const [approvalSummaries, setApprovalSummaries] = useState<
     Record<string, { approved: number; total: number }>
   >({})
@@ -383,12 +391,12 @@ const AppConfigTypeSurface: React.FC = () => {
   const fetchConfigurations = useCallback(async () => {
     if (!ready) return
     setIsLoading(true)
-    setError(null)
+    setListError(null)
     try {
       const data = await configurationCanvasApi.getAll({ toolType: appId, entityType: configTypeId })
       setConfigurations(data)
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to load configurations')
+      setListError(err instanceof Error ? err.message : 'Failed to load configurations')
     } finally {
       setIsLoading(false)
     }
@@ -398,8 +406,7 @@ const AppConfigTypeSurface: React.FC = () => {
     void fetchConfigurations()
   }, [fetchConfigurations])
 
-  // Lazily load "Approved X/Y" summaries for configs in a review-relevant status so the
-  // deploy affordance can surface progress without weighing down the list fetch.
+  // Support older servers that omit approval totals from the list response.
   useEffect(() => {
     const relevant = configurations.filter(
       (c) =>
@@ -414,7 +421,7 @@ const AppConfigTypeSurface: React.FC = () => {
     let active = true
     void Promise.all(
       relevant.map((c) =>
-        configurationCanvasApi
+        c.approvalSummary ? [c.id, c.approvalSummary] as const : configurationCanvasApi
           .getApprovals(c.id)
           .then(
             (a) => [c.id, { approved: a.summary.approved, total: a.summary.total }] as const,
@@ -434,26 +441,12 @@ const AppConfigTypeSurface: React.FC = () => {
     }
   }, [configurations])
 
-  // Tags + components + the config type's target componentTypes (from app detail).
   useEffect(() => {
     if (!ready) return
     let active = true
     void fetchTags().then((t) => {
       if (active) setAvailableTags(t)
     })
-    void fetchComponents().then((c) => {
-      if (active) setComponents(c)
-    })
-    appService
-      .getAppDetail(appId)
-      .then((detail) => {
-        if (!active) return
-        const ct = detail.configurationTypes.find((c) => c.id === configTypeId)
-        setComponentTypes(ct?.componentTypes ?? [])
-      })
-      .catch(() => {
-        if (active) setComponentTypes([])
-      })
     return () => {
       active = false
     }
@@ -521,6 +514,7 @@ const AppConfigTypeSurface: React.FC = () => {
 
   // --- Search / filter / sort / pagination over the configuration list --------
   const [search, setSearch] = useState('')
+  const [expandedRow, setExpandedRow] = useState<string | null>(null)
   const [statusFilter, setStatusFilter] = useState<string | null>(null)
   const [envFilter, setEnvFilter] = useState<string | null>(null)
   const [sortField, setSortField] = useState<'name' | 'status' | 'version' | 'updatedAt'>('updatedAt')
@@ -536,10 +530,6 @@ const AppConfigTypeSurface: React.FC = () => {
       })),
     [configurations],
   )
-  const envFilterOptions = useMemo(
-    () => availableTags.map((t) => ({ value: t.id, label: t.name })),
-    [availableTags],
-  )
   const sortOptions = useMemo(
     () => [
       { value: 'name', label: 'Name' },
@@ -554,10 +544,7 @@ const AppConfigTypeSurface: React.FC = () => {
     const q = search.trim().toLowerCase()
     let rows = configurations
     if (q) {
-      rows = rows.filter(
-        (c) =>
-          c.name.toLowerCase().includes(q) || (c.description ?? '').toLowerCase().includes(q),
-      )
+      rows = rows.filter(c => matchesConfiguration(c, q))
     }
     if (statusFilter) rows = rows.filter((c) => c.status === statusFilter)
     if (envFilter) rows = rows.filter((c) => (c.tags ?? []).some((t) => t.tagId === envFilter))
@@ -579,9 +566,10 @@ const AppConfigTypeSurface: React.FC = () => {
     })
   }, [configurations, search, statusFilter, envFilter, sortField, sortDir])
 
+  const currentPage = Math.min(page, Math.max(1, Math.ceil(filteredConfigs.length / pageSize)))
   const pageConfigs = useMemo(
-    () => filteredConfigs.slice((page - 1) * pageSize, page * pageSize),
-    [filteredConfigs, page, pageSize],
+    () => filteredConfigs.slice((currentPage - 1) * pageSize, currentPage * pageSize),
+    [filteredConfigs, currentPage, pageSize],
   )
 
   // Snap back to page 1 whenever the result set changes shape.
@@ -593,6 +581,7 @@ const AppConfigTypeSurface: React.FC = () => {
   // --- Editor navigation --------------------------------------------------
 
   const resetEditor = useCallback(() => {
+    setDirty(false)
     setSelectedConfig(null)
     setInitialSections([])
     setConfigName('')
@@ -628,16 +617,21 @@ const AppConfigTypeSurface: React.FC = () => {
   }, [appId, configTypeId, configType, toast])
 
   const handleEdit = useCallback(
-    async (config: ConfigurationCanvasListItem) => {
+    async (config: ConfigurationCanvasListItem | string) => {
+      const id = typeof config === 'string' ? config : config.id
       setError(null)
       setValidation(null)
       setEditorLoading(true)
-      setSelectedConfig(config)
-      setConfigName(config.name)
+      setSelectedConfig(null)
+      setConfigName('')
       setInitialSections([])
       setViewMode('edit')
       try {
-        const full = await configurationCanvasApi.getById(config.id)
+        const full = await configurationCanvasApi.getById(id)
+        if (full.id !== id || full.toolType !== appId || full.entityType !== configTypeId) {
+          throw new Error('This configuration does not belong to the selected app and configuration type.')
+        }
+        setSelectedConfig({ ...full, sectionsCount: full.sections.length })
         setConfigName(full.name)
         // Re-apply template-owned field metadata (options source, visibleWhen, …)
         // that isn't persisted per-field, so live pickers keep their source on edit.
@@ -658,10 +652,42 @@ const AppConfigTypeSurface: React.FC = () => {
     [toast, canvasTemplate, appId, configTypeId],
   )
 
-  const handleCancelEditor = useCallback(() => {
+  const confirmDiscard = useCallback(() => confirm({
+    title: 'Discard unsaved changes?',
+    message: 'Your changes to this configuration have not been saved and will be lost.',
+    confirmText: 'Discard changes',
+    cancelText: 'Keep editing',
+    variant: 'danger',
+  }), [confirm])
+  useUnsavedChangesGuard(dirty, confirmDiscard)
+
+  useEffect(() => {
+    if (!ready || !configType || searchParams.get('new') !== '1' || viewMode !== 'list') return
+    const next = new URLSearchParams(searchParams)
+    next.delete('new')
+    setSearchParams(next, { replace: true })
+    void handleCreate()
+  }, [ready, configType, searchParams, setSearchParams, viewMode, handleCreate])
+
+  // A pipeline deep link can point beyond the first page of list results.
+  useEffect(() => {
+    const id = searchParams.get('edit')
+    if (!id || !ready || !configType || viewMode !== 'list' || searchParams.get('new') === '1') return
+    const next = new URLSearchParams(searchParams)
+    next.delete('edit')
+    setSearchParams(next, { replace: true })
+    if (!/^[a-z0-9_-]+$/i.test(id)) {
+      setError('Invalid configuration ID.')
+      return
+    }
+    void handleEdit(id)
+  }, [ready, configType, searchParams, setSearchParams, viewMode, handleEdit])
+
+  const handleCancelEditor = useCallback(async () => {
+    if (dirty && !(await confirmDiscard())) return
     setViewMode('list')
     resetEditor()
-  }, [resetEditor])
+  }, [resetEditor, dirty, confirmDiscard])
 
   const handleSave = useCallback(
     async (data: CanvasExportData) => {
@@ -692,9 +718,8 @@ const AppConfigTypeSurface: React.FC = () => {
         setViewMode('list')
         resetEditor()
       } catch (err) {
-        const msg = err instanceof Error ? err.message : 'Failed to save configuration'
-        setError(msg)
-        toast.error(msg)
+        // The canvas keeps edits dirty and reports the failure inline.
+        throw err instanceof Error ? err : new Error('Failed to save configuration')
       }
     },
     [selectedConfig, configName, appId, configTypeId, selectedTagIds, toast, fetchConfigurations, resetEditor],
@@ -756,67 +781,65 @@ const AppConfigTypeSurface: React.FC = () => {
     [toast],
   )
 
-  const handleDeploy = useCallback(
-    async (config: ConfigurationCanvasListItem) => {
-      const environmentId = config.tags?.[0]?.tagId
-      if (!environmentId) {
-        toast.error('Assign an environment before deploying.')
-        return
-      }
-      setBusy({ id: config.id, action: 'deploy' })
-      try {
-        const { deploymentId } = await deployCanvas(config.id, environmentId)
-        toast.info('Deployment started…')
-        const status = await pollDeployment(deploymentId)
-        if (status?.status === 'SUCCEEDED') {
-          toast.success('Deployment succeeded.')
-        } else if (status) {
-          // Surface the full reason in a dismissable modal (readable + escapable);
-          // the reason is also on the config's badge and in Review History.
-          setDeployError({
-            name: config.name,
-            message:
-              status.error ||
-              `Deployment ${(STATUS_LABEL[status.status] ?? status.status).toLowerCase()}.`,
-          })
-        }
-        await fetchConfigurations()
-      } catch (err) {
-        toast.error(err instanceof Error ? err.message : 'Deployment failed')
-      } finally {
-        setBusy(null)
-      }
-    },
-    [toast, fetchConfigurations],
-  )
+  const handleDeploy = useCallback((config: ConfigurationCanvasListItem) => {
+    if (!config.tags?.length) {
+      toast.error('Assign an environment before deploying.')
+      return
+    }
+    setDeployRequest(config)
+  }, [toast])
 
+  async function confirmDeploy(environmentId: string) {
+    const config = deployRequest
+    const selected = config?.tags?.find(tag => tag.tagId === environmentId)
+    if (!config || !selected || deployBlockedReason({ ...config, tags: [selected] })) return
+    setDeployRequest(null)
+    setBusy({ id: config.id, action: 'deploy' })
+    try {
+      const { deploymentId } = await deployCanvas(config.id, environmentId)
+      const environment = selected.tag.name
+      toast.info('Deploying to ' + environment + '…')
+      const status = await trackRun({ id: deploymentId, canvasId: config.id, name: config.name, environment, action: 'Deployment' })
+      if (status?.status === 'SUCCEEDED') {
+        toast.success('Deployment succeeded.')
+      } else if (status?.status === 'FAILED' || status?.status === 'ROLLED_BACK') {
+        const restored = status.status === 'ROLLED_BACK'
+        setDeployError({
+          name: config.name,
+          title: restored ? 'Deployment rolled back' : 'Deployment failed',
+          message: status.error || (restored ? 'The previous configuration was restored.' : 'The deployment failed without reporting a reason.'),
+        })
+      } else {
+        toast.info('Deployment submitted. Check deployment history for updates.')
+      }
+      await fetchConfigurations()
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Deployment failed')
+    } finally {
+      setBusy(null)
+    }
+  }
+
+  const { reviewRollback, rollbackDialog } = useRollbackReview()
   const handleRollback = useCallback(
-    async (config: ConfigurationCanvasListItem) => {
-      const confirmed = await confirm({
-        title: 'Roll back configuration',
-        message: `Roll back "${config.name}" to the state before its most recent deployment? This re-applies the previous configuration on the target(s).`,
-        confirmText: 'Roll back',
-        cancelText: 'Cancel',
-        variant: 'danger',
-      })
-      if (!confirmed) return
+    async (config: ConfigurationCanvasListItem, preferred?: string) => {
+      const target = await reviewRollback(config, preferred)
+      if (!target) return
       setBusy({ id: config.id, action: 'rollback' })
       try {
-        const target = await getLatestSucceededDeployment(config.id)
-        if (!target) {
-          toast.error('No successful deployment to roll back.')
-          return
-        }
-        const { deploymentId } = await rollbackDeployment(target.id, 'Rolled back from the configuration view')
+        const { deploymentId } = await rollbackDeployment(target.id, target.reason)
         toast.info('Rollback started…')
-        const status = await pollDeployment(deploymentId)
+        const status = await trackRun({ id: deploymentId, canvasId: config.id, name: config.name, environment: target.environment, action: 'Rollback' })
         if (status?.status === 'ROLLED_BACK' || status?.status === 'SUCCEEDED') {
           toast.success('Rollback complete.')
-        } else if (status) {
+        } else if (status?.status === 'FAILED') {
           setDeployError({
             name: config.name,
+            title: 'Rollback failed',
             message: status.error || `Rollback ${(STATUS_LABEL[status.status] ?? status.status).toLowerCase()}.`,
           })
+        } else {
+          toast.info('Rollback submitted. Check deployment history for the latest status.')
         }
         await fetchConfigurations()
       } catch (err) {
@@ -825,7 +848,7 @@ const AppConfigTypeSurface: React.FC = () => {
         setBusy(null)
       }
     },
-    [confirm, toast, fetchConfigurations],
+    [reviewRollback, toast, fetchConfigurations, trackRun],
   )
 
   const handleApprovalSubmit = useCallback(
@@ -836,6 +859,7 @@ const AppConfigTypeSurface: React.FC = () => {
         data.approverIds,
         data.environmentIds || [],
         data.comment,
+        ...(data.independentReview ? [true] as const : [] as const),
       )
       toast.success(`"${approvalConfig.name}" submitted for approval.`)
       await fetchConfigurations()
@@ -859,13 +883,15 @@ const AppConfigTypeSurface: React.FC = () => {
       const retryable = config.status === 'DEPLOYMENT_FAILED' || config.status === 'ROLLED_BACK'
       if (config.status !== 'APPROVED' && !retryable) return 'Approve this configuration to deploy'
       if (!config.tags?.[0]?.tagId) return 'Assign an environment to deploy'
-      if (matchingComponents.length === 0) {
+      if (targetBlock) return targetBlock
+      if (!matchingComponents.some(component => !component.tags ||
+        component.tags.some(tag => config.tags?.some(assigned => assigned.tagId === tag.id)))) {
         const target = componentTypes.length > 0 ? componentTypes.join('/') : 'target'
         return `Register a ${target} connection to deploy`
       }
       return null
     },
-    [matchingComponents.length, componentTypes],
+    [targetBlock, matchingComponents, componentTypes],
   )
 
   // --- Resolution states, cheapest first ----------------------------------
@@ -947,6 +973,7 @@ const AppConfigTypeSurface: React.FC = () => {
             title={viewMode === 'create' ? `New ${configType.name}` : `Edit ${configType.name}`}
             configName={configName}
             onConfigNameChange={setConfigName}
+            onDirtyChange={setDirty}
             onSave={handleSave}
             onCancel={handleCancelEditor}
             readOnly={false}
@@ -978,7 +1005,7 @@ const AppConfigTypeSurface: React.FC = () => {
           <div>
             <h1 className="text-xl font-semibold text-gray-900 dark:text-white">{configType.name}</h1>
             <p className="mt-1 text-sm text-gray-500 dark:text-gray-400">
-              Create and manage {configType.name} configurations for {app.name}.
+              {descriptions?.[configTypeId] || `Create and manage ${configType.name} configurations for ${app.name}.`}
             </p>
           </div>
           <div className="flex items-center gap-2">
@@ -1000,6 +1027,7 @@ const AppConfigTypeSurface: React.FC = () => {
             </button>
           </div>
         </div>
+        <RunActivity runs={runs} dismiss={dismiss} />
 
         {/* Validation results */}
         {validation && (
@@ -1008,6 +1036,13 @@ const AppConfigTypeSurface: React.FC = () => {
             result={validation.result}
             onDismiss={() => setValidation(null)}
           />
+        )}
+
+        {targetsFailed && (
+          <div role="alert" className="flex flex-wrap items-center gap-3 rounded-lg border border-border p-4 text-sm">
+            {targetBlock}
+            <button className="font-semibold underline" onClick={retryTargets}>Retry connections</button>
+          </div>
         )}
 
         {/* Error banner */}
@@ -1026,53 +1061,27 @@ const AppConfigTypeSurface: React.FC = () => {
         )}
 
         {/* Search / filter / sort toolbar */}
-        {!isLoading && configurations.length > 0 && (
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <FilterBar
-              search={{
-                value: search,
-                onChange: setSearch,
-                placeholder: `Search ${configType.name}…`,
-              }}
-              filters={[
-                {
-                  key: 'status',
-                  label: 'Status',
-                  options: statusFilterOptions,
-                  value: statusFilter,
-                  onChange: setStatusFilter,
-                  alwaysVisible: true,
-                },
-                {
-                  key: 'environment',
-                  label: 'Environment',
-                  options: envFilterOptions,
-                  value: envFilter,
-                  onChange: setEnvFilter,
-                },
-              ]}
-              onClearAll={() => {
-                setSearch('')
-                setStatusFilter(null)
-                setEnvFilter(null)
-              }}
-            />
-            <SortSelect
-              options={sortOptions}
-              value={sortField}
-              direction={sortDir}
-              onChange={(value, direction) => {
-                setSortField(value as typeof sortField)
-                setSortDir(direction)
-              }}
-            />
-          </div>
+        {!isLoading && !listError && configurations.length > 0 && (
+          <ConfigurationFilters rows={configurations} name={configType.name} environments={availableTags}
+            search={search} onSearch={setSearch} status={statusFilter} statuses={statusFilterOptions} onStatus={setStatusFilter}
+            environment={envFilter} onEnvironment={setEnvFilter} sortOptions={sortOptions} sortField={sortField}
+            direction={sortDir} onSort={(field, direction) => {
+              setSortField(field as typeof sortField)
+              setSortDir(direction)
+            }}
+            onReset={() => { setSearch(''); setStatusFilter(null); setEnvFilter(null) }}
+            resultCount={filteredConfigs.length} />
         )}
 
         {/* Content */}
         <div className="rounded-lg border border-gray-200 bg-white dark:border-gray-700 dark:bg-gray-800">
           {isLoading ? (
             <CenteredSpinner label="Loading configurations…" />
+          ) : listError ? (
+            <div role="alert" className="space-y-3 p-6 text-center">
+              <p>{listError}</p>
+              <button className="rounded-lg border border-border px-4 py-2" onClick={() => void fetchConfigurations()}>Retry</button>
+            </div>
           ) : configurations.length === 0 ? (
             <div className="flex flex-col items-center justify-center px-4 py-16 text-center">
               <div className="mb-4 flex h-16 w-16 items-center justify-center rounded-full bg-gray-100 dark:bg-gray-700">
@@ -1099,7 +1108,7 @@ const AppConfigTypeSurface: React.FC = () => {
             </div>
           ) : (
             <div className="overflow-x-auto">
-              <table className="w-full">
+              <table className="w-full max-md:block max-md:[&_tbody]:block max-md:[&_tr]:block max-md:[&_td]:block max-md:[&_td]:px-4 max-md:[&_td]:py-1.5 max-md:[&_tr]:py-3 max-md:[&_thead]:hidden max-md:[&_td]:whitespace-normal [overflow-wrap:anywhere]">
                 <thead className="bg-gray-50 dark:bg-gray-700/50">
                   <tr>
                     <th className="px-4 py-3 text-left text-xs font-medium uppercase tracking-wider text-gray-500 dark:text-gray-400">
@@ -1121,6 +1130,7 @@ const AppConfigTypeSurface: React.FC = () => {
                 </thead>
                 <tbody className="divide-y divide-gray-200 dark:divide-gray-700">
                   {pageConfigs.map((config) => {
+                    const expanded = config.id === expandedRow
                     const rowBusy = busy?.id === config.id
                     const blockedReason = deployBlockedReason(config)
                     return (
@@ -1138,6 +1148,7 @@ const AppConfigTypeSurface: React.FC = () => {
                               >
                                 {config.name}
                               </button>
+                              <EnvironmentLabels config={config} />
                               {config.description && (
                                 <div className="text-sm text-gray-500 dark:text-gray-400">
                                   {config.description}
@@ -1164,13 +1175,13 @@ const AppConfigTypeSurface: React.FC = () => {
                           )}
                         </td>
                         <td className="px-4 py-4 text-sm text-gray-500 dark:text-gray-400">
-                          v{config.version}
+                          <span className="md:hidden">Version </span>v{config.version}
                         </td>
                         <td className="px-4 py-4 text-sm text-gray-500 dark:text-gray-400">
-                          {new Date(config.updatedAt).toLocaleDateString()}
+                          <span className="md:hidden">Updated </span>{new Date(config.updatedAt).toLocaleDateString()}
                         </td>
                         <td className="px-4 py-4">
-                          <div className="flex items-center justify-end gap-1">
+                          <div className="flex flex-wrap items-center justify-end gap-1.5 max-md:justify-start [&_button]:inline-flex [&_button]:min-h-10 [&_button]:items-center [&_button]:gap-1.5 [&_button]:text-sm">
                             <button
                               onClick={() => void handleValidate(config)}
                               disabled={rowBusy}
@@ -1182,6 +1193,7 @@ const AppConfigTypeSurface: React.FC = () => {
                               ) : (
                                 <CheckCircle2 className="h-4 w-4" />
                               )}
+                              Validate
                             </button>
                             <button
                               onClick={() => void handleEdit(config)}
@@ -1189,29 +1201,38 @@ const AppConfigTypeSurface: React.FC = () => {
                               className="rounded p-1.5 text-gray-500 hover:bg-gray-100 hover:text-amber-700 dark:text-gray-400 dark:hover:bg-gray-700 dark:hover:text-amber-400"
                             >
                               <Edit2 className="h-4 w-4" />
+                              Edit
                             </button>
-                            <button
-                              onClick={() => handleLinkTicket(config)}
-                              title="Change / issue tickets"
-                              className="rounded p-1.5 text-gray-500 hover:bg-gray-100 hover:text-indigo-600 dark:text-gray-400 dark:hover:bg-gray-700 dark:hover:text-indigo-400"
-                            >
-                              <Ticket className="h-4 w-4" />
+                            <button type="button"
+                              onClick={() => setExpandedRow(expanded ? null : config.id)}
+                              aria-expanded={expanded} aria-label={`More actions for ${config.name}`}
+                              className="rounded-md border border-border bg-surface-raised px-3 font-medium text-content-primary hover:bg-surface-hover">
+                              {expanded ? 'Less' : 'More'}
                             </button>
-                            {config.status === 'DRAFT' && (
+                            {expanded && (
+                              <div className="flex w-full flex-wrap justify-end gap-1 border-t border-border pt-2 max-md:justify-start">
                               <button
-                                onClick={() => setApprovalConfig(config)}
-                                title="Submit for approval"
-                                className="rounded p-1.5 text-gray-500 hover:bg-gray-100 hover:text-amber-700 dark:text-gray-400 dark:hover:bg-gray-700 dark:hover:text-amber-400"
+                                onClick={() => handleLinkTicket(config)}
+                                title="Change / issue tickets"
+                                className="rounded p-1.5 text-gray-500 hover:bg-gray-100 hover:text-indigo-600 dark:text-gray-400 dark:hover:bg-gray-700 dark:hover:text-indigo-400"
                               >
-                                <Send className="h-4 w-4" />
+                                <Ticket className="h-4 w-4" /> Tickets
                               </button>
+                              {config.status === 'DRAFT' && (
+                                <button
+                                  onClick={() => setApprovalConfig(config)}
+                                  title="Submit for approval"
+                                  className="rounded p-1.5 text-gray-500 hover:bg-gray-100 hover:text-amber-700 dark:text-gray-400 dark:hover:bg-gray-700 dark:hover:text-amber-400"
+                                >
+                                  <Send className="h-4 w-4" /> Submit for approval
+                                </button>
                             )}
                             <button
                               onClick={() => setReviewsConfig(config)}
                               title="Reviews & comments"
                               className="rounded p-1.5 text-gray-500 hover:bg-gray-100 hover:text-indigo-600 dark:text-gray-400 dark:hover:bg-gray-700 dark:hover:text-indigo-400"
                             >
-                              <GitPullRequest className="h-4 w-4" />
+                              <GitPullRequest className="h-4 w-4" /> Reviews
                             </button>
                             <button
                               onClick={() => void handleDeploy(config)}
@@ -1228,7 +1249,7 @@ const AppConfigTypeSurface: React.FC = () => {
                                 <Loader2 className="h-4 w-4 animate-spin" />
                               ) : (
                                 <Rocket className="h-4 w-4" />
-                              )}
+                              )} Deploy
                             </button>
                             <button
                               onClick={() => void handleDuplicate(config)}
@@ -1236,16 +1257,19 @@ const AppConfigTypeSurface: React.FC = () => {
                               title="Duplicate"
                               className="rounded p-1.5 text-gray-500 hover:bg-gray-100 hover:text-green-600 disabled:opacity-50 dark:text-gray-400 dark:hover:bg-gray-700 dark:hover:text-green-400"
                             >
-                              <Copy className="h-4 w-4" />
+                              <Copy className="h-4 w-4" /> Duplicate
                             </button>
                             <button
                               onClick={() => void handleDelete(config)}
-                              disabled={config.status !== 'DRAFT'}
+                              disabled={rowBusy || config.status !== 'DRAFT'}
                               title={config.status === 'DRAFT' ? 'Delete' : 'Only drafts can be deleted'}
                               className="rounded p-1.5 text-gray-500 hover:bg-gray-100 hover:text-red-600 disabled:opacity-40 dark:text-gray-400 dark:hover:bg-gray-700 dark:hover:text-red-400"
                             >
-                              <Trash2 className="h-4 w-4" />
+                              <Trash2 className="h-4 w-4" /> Delete
                             </button>
+                            {blockedReason && <p className="w-full text-xs text-content-secondary">{blockedReason}</p>}
+                            </div>
+                            )}
                           </div>
                         </td>
                       </tr>
@@ -1258,9 +1282,9 @@ const AppConfigTypeSurface: React.FC = () => {
         </div>
 
         {/* Pagination */}
-        {!isLoading && filteredConfigs.length > 0 && (
+        {!isLoading && !listError && filteredConfigs.length > 0 && (
           <Pagination
-            page={page}
+            page={currentPage}
             pageSize={pageSize}
             totalItems={filteredConfigs.length}
             onPageChange={setPage}
@@ -1279,11 +1303,21 @@ const AppConfigTypeSurface: React.FC = () => {
       </div>
 
       {/* Approval submission dialog (shared platform component) */}
+      {rollbackDialog}
+      <DeployConfirmDialog
+        config={deployRequest}
+        key={deployRequest?.id ?? 'none'}
+        blockedReason={deployBlockedReason}
+        onCancel={() => setDeployRequest(null)}
+        onConfirm={id => void confirmDeploy(id)}
+      />
       <ApprovalSubmissionDialog
         isOpen={approvalConfig !== null}
         onClose={() => setApprovalConfig(null)}
         onSubmit={handleApprovalSubmit}
         configName={approvalConfig?.name ?? ''}
+        submitterId={currentUserId}
+        creatorId={approvalConfig?.createdBy?.id}
         fetchUsers={fetchUsers}
         fetchTags={fetchTags}
         initialSelectedEnvironments={approvalConfig?.tags?.map((t) => t.tagId) ?? []}
@@ -1322,7 +1356,7 @@ const AppConfigTypeSurface: React.FC = () => {
       <Modal
         isOpen={deployError !== null}
         onClose={() => setDeployError(null)}
-        title="Deployment failed"
+        title={deployError?.title ?? 'Deployment failed'}
         subtitle={
           deployError ? (
             <span className="text-xs text-gray-500 dark:text-gray-400">{deployError.name}</span>

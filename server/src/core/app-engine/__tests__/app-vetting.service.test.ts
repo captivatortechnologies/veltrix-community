@@ -243,6 +243,41 @@ describe('vetApp', () => {
     expect(errorsMatching(result, /child_process|process\.exit|eval/)).toEqual([])
   })
 
+  test.each([
+    ['server entry', MANIFEST.replace('entry: server/index', 'entry: infra/entry')],
+    ['pipeline handler', MANIFEST.replace('deploy: config-types/configs/deploy', 'deploy: infra/entry')],
+    ['hook', MANIFEST + 'hooks:\n  onInstall: infra/entry\n'],
+    ['test entry', MANIFEST.replace('entry: server/index', 'entry: server/entry.test')],
+  ])('rejects dev-only tooling declared as a runtime %s', async (_label, manifest) => {
+    const result = await vetApp(makeApp({
+      'manifest.yaml': manifest,
+      'infra/entry.ts': 'process.exit(0)\n',
+      'server/entry.test.ts': 'process.exit(0)\n',
+    }))
+    expect(errorsMatching(result, /runtime.*dev-only tooling/)).toHaveLength(1)
+  })
+
+  test('rejects absolute manifest entry paths even when the file exists', async () => {
+    const appDir = makeApp({})
+    const absoluteEntry = path.join(appDir, 'server/index.ts').replace(/\\/g, '/')
+    fs.writeFileSync(path.join(appDir, 'manifest.yaml'), MANIFEST.replace('entry: server/index', `entry: "${absoluteEntry}"`))
+    const result = await vetApp(appDir)
+    expect(errorsMatching(result, /server.entry must be relative/)).toHaveLength(1)
+  })
+
+  test.each([
+    "import '../../infra/helper'\n",
+    "require ( '../../infra/helper' )\n",
+    "import './helper.test'\n",
+  ])('rejects runtime side-effect imports and extensionless imports of tests: %s', async (source) => {
+    const result = await vetApp(makeApp({
+      'infra/helper.ts': 'process.exit(0)\n',
+      'config-types/configs/helper.test.ts': 'process.exit(0)\n',
+      'config-types/configs/deploy.ts': source + HANDLER,
+    }))
+    expect(errorsMatching(result, /runtime code must not import/)).toHaveLength(1)
+  })
+
   test('runtime code importing dev-only tooling (infra/) is an error', async () => {
     // The exemption must not become a bypass: a handler importing an infra/ file
     // could reach forbidden constructs through it, and infra/ is excluded from
@@ -302,6 +337,14 @@ describe('vetApp', () => {
       }),
     )
     expect(warningsMatching(result, /defaults key "ghost" does not match/)).toHaveLength(1)
+  })
+
+  test.each(['-1', '1.5', '.inf'])('canvas: rejects invalid repeatable-item limits (%s)', async (bound) => {
+    const result = await vetApp(makeApp({
+      'config-types/configs/canvas.yaml': ITEM_CANVAS.replace('maxItems: 10', `maxItems: ${bound}`),
+      'config-types/configs/defaults.yaml': ITEM_DEFAULTS,
+    }))
+    expect(errorsMatching(result, /item.maxItems.*non-negative integer/)).toHaveLength(1)
   })
 
   test('canvas: an item declaring no field groups is an error', async () => {

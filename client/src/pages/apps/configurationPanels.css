@@ -1,0 +1,28 @@
+.configuration-dialog {
+  align-self: flex-start;
+  margin-top: max(0px, 17dvh - 5.5rem);
+  max-height: min(90dvh, 100dvh - 2rem);
+}
+.configuration-dialog > div:nth-child(2) {
+  padding-top: 0;
+  overscroll-behavior: contain;
+}
+.configuration-panels {
+  height: clamp(min(31rem, 49dvh), var(--panel-height, 50dvh), min(36rem, 55dvh));
+  overflow-y: auto;
+  scrollbar-gutter: stable;
+  overscroll-behavior: contain;
+}
+.configuration-panels [role="tablist"] {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  padding-top: .75rem;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .configuration-panels { transition: height 200ms ease-out; }
+}
+@media (max-height: 640px) {
+  .configuration-dialog { margin-top: 0; }
+  .configuration-panels { height: auto; overflow: visible; }
+}

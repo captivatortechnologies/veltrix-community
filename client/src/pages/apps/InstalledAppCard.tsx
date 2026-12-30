@@ -67,9 +67,9 @@ const InstalledAppCard: React.FC<InstalledAppCardProps> = ({ app, pages }) => {
             </span>
           )}
           <span className="min-w-0">
-            <h3 className="truncate font-semibold text-content-primary group-hover:text-primary">
+            <h2 className="[overflow-wrap:anywhere] font-semibold text-content-primary group-hover:text-primary">
               {app.name}
-            </h3>
+            </h2>
             <p className="truncate text-xs text-content-tertiary">
               v{app.version} &middot; {app.vendor}
             </p>
@@ -122,12 +122,17 @@ const InstalledAppCard: React.FC<InstalledAppCardProps> = ({ app, pages }) => {
         )}
       </div>
 
-      <Link
-        to={detailPath}
-        className="mt-1 inline-flex items-center gap-1 self-start rounded text-sm font-medium text-primary hover:text-primary-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
-      >
-        Open app <ArrowUpRight className="h-3.5 w-3.5" aria-hidden="true" />
-      </Link>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <Link to={detailPath} className="inline-flex min-h-10 items-center gap-1 rounded text-sm font-medium text-content-primary hover:underline">
+          Open app <ArrowUpRight className="h-3.5 w-3.5" aria-hidden="true" />
+        </Link>
+        {app.enabled && <Link to={detailPath + '?dashboard=1'} aria-label={`View ${app.name} dashboard`}
+          className="inline-flex min-h-10 items-center text-sm font-medium underline underline-offset-4">Dashboard</Link>}
+        <Link to={detailPath + '?manage=1'} aria-label={`Manage ${app.name}`}
+          className="inline-flex min-h-10 items-center rounded-lg border border-border px-3 text-sm font-medium hover:bg-surface-hover">
+          Manage
+        </Link>
+      </div>
     </div>
   )
 }

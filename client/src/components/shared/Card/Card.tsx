@@ -9,7 +9,7 @@ export interface CardHeaderProps extends HTMLAttributes<HTMLDivElement> {
   actions?: React.ReactNode;
 }
 
-export interface CardBodyProps extends HTMLAttributes<HTMLDivElement> {}
+export type CardBodyProps = HTMLAttributes<HTMLDivElement>;
 
 export interface CardFooterProps extends HTMLAttributes<HTMLDivElement> {
   variant?: 'default' | 'bordered';
@@ -84,15 +84,15 @@ export const CardHeader: React.FC<CardHeaderProps> = ({
   return (
     <div
       className={`
-        px-6 py-4
+        px-4 py-4 sm:px-6
         border-b border-border
-        ${actions ? 'flex items-center justify-between' : ''}
+        ${actions ? 'flex flex-wrap items-center justify-between gap-3' : ''}
         ${className}
       `}
       {...props}
     >
-      <div className="flex-1">{children}</div>
-      {actions && <div className="ml-4 flex-shrink-0">{actions}</div>}
+      <div className="min-w-0 flex-1 basis-40 [overflow-wrap:anywhere]">{children}</div>
+      {actions && <div className="flex max-w-full flex-wrap items-center gap-2 [&>div]:flex-wrap">{actions}</div>}
     </div>
   );
 };
@@ -104,7 +104,7 @@ export const CardHeader: React.FC<CardHeaderProps> = ({
  */
 export const CardBody: React.FC<CardBodyProps> = ({ className = '', children, ...props }) => {
   return (
-    <div className={`px-6 py-4 ${className}`} {...props}>
+    <div className={`px-4 py-4 sm:px-6 ${className}`} {...props}>
       {children}
     </div>
   );
@@ -129,7 +129,7 @@ export const CardFooter: React.FC<CardFooterProps> = ({
   return (
     <div
       className={`
-        px-6 py-4
+        px-4 py-4 sm:px-6
         ${footerVariantStyles[variant]}
         ${className}
       `}

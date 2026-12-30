@@ -589,7 +589,15 @@ async function runOperation(
   return res.json()
 }
 
+import * as appUi from './ui'
+import { useAsync } from './useAsync'
+
+const AppOverview = React.lazy(() => import('../pages/apps/overview/AppOverview'))
+const SetupGuide = React.lazy(() => import('../pages/apps/overview/SetupGuide'))
+
 const sdk: Record<string, unknown> = {
+  useAsync,
+  usePermissions: () => useAppContext().permissions,
   AppContext,
   useAppContext,
   useAppBranding,
@@ -623,6 +631,9 @@ const sdk: Record<string, unknown> = {
 // context hooks (useToast, useConfirmDialog) whose host-mounted providers
 // AppShell wraps around every app subtree.
 const ui: Record<string, unknown> = {
+  ...appUi,
+  AppOverview,
+  SetupGuide,
   Button,
   Input,
   Textarea,

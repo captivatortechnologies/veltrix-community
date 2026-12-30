@@ -24,6 +24,7 @@ const ACTION_TYPES: ConfigActionType[] = [
   'REJECTED',
   'DEPLOYED',
   'REVERTED',
+  'RESTORED',
 ];
 
 const DEPLOY_STATES: DeployState[] = [
@@ -31,6 +32,7 @@ const DEPLOY_STATES: DeployState[] = [
   'approved',
   'rejected',
   'deployed',
+  'failed',
   'draft',
 ];
 
@@ -39,6 +41,7 @@ function VersionFiltersComponent({
   onFiltersChange,
   availableEntityTypes = [],
   availableUsers = [],
+  compact = false,
   className = '',
 }: VersionFiltersProps) {
   const [isExpanded, setIsExpanded] = useState(false);
@@ -76,15 +79,17 @@ function VersionFiltersComponent({
   };
 
   return (
-    <div className={`bg-white dark:bg-gray-900 rounded-lg border border-gray-200 dark:border-gray-700 ${className}`}>
+    <div className={`${compact ? '' : 'bg-white dark:bg-gray-900 rounded-lg border border-gray-200 dark:border-gray-700'} ${className}`}>
       {/* Header */}
       <div className="flex items-center justify-between px-4 py-3 border-b border-gray-200 dark:border-gray-700">
         <button
+          type="button"
+          aria-expanded={isExpanded}
           onClick={() => setIsExpanded(!isExpanded)}
           className="flex items-center gap-2 text-gray-700 dark:text-gray-300 hover:text-gray-900 dark:hover:text-gray-100"
         >
           <Filter className="h-4 w-4" />
-          <span className="font-medium">Filters</span>
+          <span className="font-medium">{compact ? 'Search and filter' : 'Filters'}</span>
           {activeFilterCount > 0 && (
             <span className="inline-flex items-center justify-center px-2 py-0.5 rounded-full text-xs font-medium bg-amber-100 text-amber-800 dark:bg-amber-900/30 dark:text-amber-300">
               {activeFilterCount}
@@ -97,6 +102,7 @@ function VersionFiltersComponent({
 
         {activeFilterCount > 0 && (
           <button
+            type="button"
             onClick={clearFilters}
             className="flex items-center gap-1 text-sm text-gray-500 dark:text-gray-400 hover:text-gray-700 dark:hover:text-gray-200"
           >
@@ -106,19 +112,21 @@ function VersionFiltersComponent({
         )}
       </div>
 
-      {/* Quick search (always visible) */}
-      <div className="px-4 py-3 border-b border-gray-200 dark:border-gray-700">
-        <div className="relative">
-          <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-gray-400" />
-          <input
-            type="text"
-            placeholder="Search by entity name or message..."
-            value={filters.searchTerm || ''}
-            onChange={(e) => updateFilter('searchTerm', e.target.value || undefined)}
-            className="w-full pl-10 pr-4 py-2 text-sm border border-gray-300 dark:border-gray-600 rounded-lg bg-white dark:bg-gray-800 text-gray-900 dark:text-gray-100 focus:ring-2 focus:ring-amber-500 focus:border-transparent"
-          />
+      {(!compact || isExpanded) && (
+        <div className="px-4 py-3 border-b border-gray-200 dark:border-gray-700">
+          <div className="relative">
+            <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-gray-400" />
+            <input
+              type="text"
+              aria-label="Search version history"
+              placeholder="Search by entity name or message..."
+              value={filters.searchTerm || ''}
+              onChange={(e) => updateFilter('searchTerm', e.target.value || undefined)}
+              className="w-full pl-10 pr-4 py-2 text-sm border border-gray-300 dark:border-gray-600 rounded-lg bg-white dark:bg-gray-800 text-gray-900 dark:text-gray-100 focus:ring-2 focus:ring-amber-500 focus:border-transparent"
+            />
+          </div>
         </div>
-      </div>
+      )}
 
       {/* Expanded filters */}
       {isExpanded && (

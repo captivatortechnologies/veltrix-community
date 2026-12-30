@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useState } from 'react'
+import { DirectorySearch } from '@/components/ui/DirectorySearch'
 import { Link } from 'react-router-dom'
-import { FlaskConical, RefreshCw, Terminal, Trash2 } from 'lucide-react'
+import { FlaskConical, RefreshCw, ShieldCheck, Terminal, Trash2 } from 'lucide-react'
 import { Badge } from '../../components/shared/Badge'
 import { Button } from '../../components/shared/Button'
 import { Card, CardBody } from '../../components/shared/Card'
@@ -27,8 +28,11 @@ import {
 
 const SandboxesPage: React.FC = () => {
   const [sandboxes, setSandboxes] = useState<Sandbox[]>([])
+  const [loadError, setLoadError] = useState<string | null>(null)
   const [loading, setLoading] = useState(true)
   const [deletingId, setDeletingId] = useState<string | null>(null)
+  const [search, setSearch] = React.useState('')
+  const [filter, setFilter] = React.useState('')
   const { confirm } = useConfirmDialog()
   const toast = useToast()
   const { isEnabled, loading: flagsLoading } = useFeatureFlags()
@@ -37,15 +41,15 @@ const SandboxesPage: React.FC = () => {
 
   const loadSandboxes = useCallback(async () => {
     setLoading(true)
+    setLoadError(null)
     try {
       const data = await sandboxApi.list()
       setSandboxes(data)
     } catch (error) {
-      toast.error(error instanceof Error ? error.message : 'Failed to load sandboxes')
+      setLoadError(error instanceof Error ? error.message : 'Failed to load sandboxes')
     } finally {
       setLoading(false)
     }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
   useEffect(() => {
@@ -79,6 +83,10 @@ const SandboxesPage: React.FC = () => {
   }
 
   // Feature disabled for this deployment/tenant
+  const term = search.trim().toLowerCase()
+  const visible = sandboxes.filter(item =>
+    (!filter || item.status === filter) && [item.name, item.appId].join(' ').toLowerCase().includes(term))
+
   if (!flagsLoading && !sandboxFeatureEnabled) {
     return (
       <div className="space-y-6">
@@ -98,7 +106,7 @@ const SandboxesPage: React.FC = () => {
 
   return (
     <div className="space-y-6">
-      <PageHeader onRefresh={loadSandboxes} refreshDisabled={loading} />
+      <PageHeader showAssurance={sandboxFeatureEnabled} onRefresh={loadSandboxes} refreshDisabled={loading} />
 
       {loading ? (
         <Card>
@@ -110,6 +118,11 @@ const SandboxesPage: React.FC = () => {
             </div>
           </CardBody>
         </Card>
+      ) : loadError ? (
+        <div role="alert" className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border bg-surface-raised p-4">
+          <p className="text-sm">{loadError}</p>
+          <Button variant="secondary" onClick={loadSandboxes}>Retry</Button>
+        </div>
       ) : sandboxes.length === 0 ? (
         <Card>
           <CardBody>
@@ -118,7 +131,7 @@ const SandboxesPage: React.FC = () => {
               title="No sandboxes yet"
               description="Sandboxes let you run a work-in-progress app inside your own tenant while you develop it locally. Create one from your terminal with the Veltrix CLI, then start the dev loop:"
               action={
-                <div className="text-left inline-block">
+                <div className="text-left inline-block max-w-full">
                   {/* Deliberately theme-stable (not bg-content-primary/text-content-inverse):
                       those tokens both resolve near-white in dark mode, which would make this
                       terminal-style block unreadable. A code/terminal panel is conventionally
@@ -136,98 +149,63 @@ const SandboxesPage: React.FC = () => {
           </CardBody>
         </Card>
       ) : (
-        <Card>
-          <div className="overflow-x-auto">
-            <table className="min-w-full divide-y divide-border">
-              <thead className="bg-surface-hover">
-                <tr>
-                  {['Name', 'App', 'Status', 'Files', 'Last sync', 'Expires', ''].map((header) => (
-                    <th
-                      key={header}
-                      scope="col"
-                      className="px-4 py-3 text-left text-xs font-medium uppercase tracking-wider text-content-tertiary"
-                    >
-                      {header === '' ? <span className="sr-only">Actions</span> : header}
-                    </th>
-                  ))}
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-border">
-                {sandboxes.map((sandbox) => {
+        <section aria-label="Sandbox directory" className="space-y-4">
+          <div className="grid items-center gap-3 lg:grid-cols-[1fr_12rem]">
+            <DirectorySearch label="Search sandboxes" placeholder="Search by sandbox or app"
+              value={search} onChange={setSearch} result={`${visible.length} of ${sandboxes.length} ${sandboxes.length === 1 ? 'sandbox' : 'sandboxes'}`} />
+            <select aria-label="Filter by sandbox status" value={filter} onChange={event => setFilter(event.target.value)}
+              className="min-h-10 rounded-lg border border-border bg-surface-raised px-3 text-sm">
+              <option value="">All statuses</option>
+              {Object.keys(STATUS_DESCRIPTIONS).map(status => (
+                <option key={status} value={status}>{status[0] + status.slice(1).toLowerCase()} ({sandboxes.filter(item => item.status === status).length})</option>
+              ))}
+            </select>
+          </div>
+          {visible.length === 0 ? (
+            <div className="rounded-xl border border-border bg-surface-raised p-6 text-center text-sm">
+              <p role="status">No matching sandboxes</p>
+              <button type="button" className="mt-2 min-h-10 font-medium underline" onClick={() => { setFilter(''); setSearch('') }}>Clear filters</button>
+            </div>
+          ) : (
+            <table aria-label="Sandboxes" className="block w-full rounded-xl border border-border bg-surface-raised text-left text-sm shadow-sm">
+              <thead className="sr-only"><tr><th>Sandbox and app</th><th>Status</th><th>Synced files</th><th>Expiration</th><th>Actions</th></tr></thead>
+              <tbody className="block divide-y divide-border">
+                {visible.map(sandbox => {
                   const expiry = formatRelativeExpiry(sandbox.expiresAt)
                   return (
-                    <tr key={sandbox.id} className="hover:bg-surface-hover">
-                      <td className="px-4 py-3 whitespace-nowrap">
+                    <tr key={sandbox.id} className="grid items-center gap-4 p-4 [overflow-wrap:anywhere] sm:grid-cols-2 xl:grid-cols-[minmax(0,1.4fr)_0.7fr_1fr_1fr_auto]">
+                      <td>
                         <div className="flex items-center gap-2">
-                          <FlaskConical size={16} className="text-primary shrink-0" aria-hidden="true" />
-                          <Link
-                            to={`/sandboxes/${sandbox.id}`}
-                            className="font-medium text-content-primary hover:text-primary hover:underline rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
-                          >
-                            {sandbox.name}
-                          </Link>
-                          <CopyDevCommand
-                            sandboxName={sandbox.name}
-                            onCopied={() => toast.success('Dev command copied to clipboard')}
-                          />
+                          <Link to={`/sandboxes/${sandbox.id}`} className="font-semibold underline-offset-4 hover:underline focus-visible:underline">{sandbox.name}</Link>
+                          <CopyDevCommand sandboxName={sandbox.name} onCopied={() => toast.success('Dev command copied to clipboard')} />
                         </div>
+                        <p className="mt-1 text-xs text-content-secondary">{sandbox.appId}</p>
                       </td>
-                      <td className="px-4 py-3 whitespace-nowrap text-sm text-content-secondary">
-                        {sandbox.appId}
+                      <td>
+                        <Badge variant={STATUS_BADGES[sandbox.status]} title={STATUS_DESCRIPTIONS[sandbox.status]}>{STATUS_LABELS[sandbox.status]}</Badge>
                       </td>
-                      <td className="px-4 py-3 whitespace-nowrap">
-                        <Badge
-                          variant={STATUS_BADGES[sandbox.status]}
-                          size="sm"
-                          dot
-                          title={STATUS_DESCRIPTIONS[sandbox.status]}
-                        >
-                          {STATUS_LABELS[sandbox.status]}
-                        </Badge>
+                      <td>
+                        <p>{formatFilesSummary(sandbox.fileCount, sandbox.sizeBytes)}</p>
+                        <p className="mt-1 text-xs text-content-secondary">
+                          {sandbox.lastSyncAt ? <>Last sync <time dateTime={sandbox.lastSyncAt} title={formatTimestamp(sandbox.lastSyncAt)}>{formatRelativeTime(sandbox.lastSyncAt)}</time></> : 'Never synced'}
+                        </p>
                       </td>
-                      <td className="px-4 py-3 whitespace-nowrap text-sm text-content-secondary">
-                        {formatFilesSummary(sandbox.fileCount, sandbox.sizeBytes)}
+                      <td>
+                        <time dateTime={sandbox.expiresAt} title={formatTimestamp(sandbox.expiresAt)}
+                          className={expiry.isExpired ? 'font-medium text-danger' : 'text-content-secondary'}>{expiry.label}</time>
                       </td>
-                      <td className="px-4 py-3 whitespace-nowrap text-sm text-content-secondary">
-                        {sandbox.lastSyncAt ? (
-                          <time
-                            dateTime={sandbox.lastSyncAt}
-                            title={formatTimestamp(sandbox.lastSyncAt)}
-                          >
-                            {formatRelativeTime(sandbox.lastSyncAt)}
-                          </time>
-                        ) : (
-                          <span className="text-content-tertiary">Never synced</span>
-                        )}
-                      </td>
-                      <td className="px-4 py-3 whitespace-nowrap text-sm">
-                        <time
-                          dateTime={sandbox.expiresAt}
-                          title={formatTimestamp(sandbox.expiresAt)}
-                          className={expiry.isExpired ? 'text-danger font-medium' : 'text-content-secondary'}
-                        >
-                          {expiry.label}
-                        </time>
-                      </td>
-                      <td className="px-4 py-3 whitespace-nowrap text-right">
-                        <Button
-                          variant="ghost"
-                          size="sm"
-                          onClick={() => handleDelete(sandbox)}
-                          isLoading={deletingId === sandbox.id}
-                          aria-label={`Delete sandbox ${sandbox.name}`}
-                          leftIcon={<Trash2 size={16} className="text-danger" aria-hidden="true" />}
-                        >
-                          Delete
-                        </Button>
+                      <td className="flex flex-wrap items-center gap-2">
+                        <Link to={`/sandboxes/${sandbox.id}`} aria-label={`Open ${sandbox.name}`} className="inline-flex min-h-10 items-center rounded-lg border border-border px-3 font-medium hover:bg-surface-hover">Open</Link>
+                        <Button variant="ghost" size="sm" onClick={() => handleDelete(sandbox)} isLoading={deletingId === sandbox.id}
+                          aria-label={`Delete sandbox ${sandbox.name}`} leftIcon={<Trash2 size={16} className="text-danger" aria-hidden="true" />}>Delete</Button>
                       </td>
                     </tr>
                   )
                 })}
               </tbody>
             </table>
-          </div>
-        </Card>
+          )}
+        </section>
       )}
     </div>
   )
@@ -239,10 +217,11 @@ const SandboxesPage: React.FC = () => {
 
 interface PageHeaderProps {
   onRefresh: () => void
+  showAssurance?: boolean
   refreshDisabled?: boolean
 }
 
-const PageHeader: React.FC<PageHeaderProps> = ({ onRefresh, refreshDisabled = false }) => (
+const PageHeader: React.FC<PageHeaderProps> = ({ onRefresh, showAssurance, refreshDisabled = false }) => (
   <div className="flex items-start justify-between gap-4 flex-wrap">
     <div>
       <h1 className="text-2xl font-bold text-content-primary flex items-center gap-2">
@@ -250,19 +229,23 @@ const PageHeader: React.FC<PageHeaderProps> = ({ onRefresh, refreshDisabled = fa
         Sandboxes
       </h1>
       <p className="mt-1 text-sm text-content-secondary max-w-2xl">
-        Tenant-scoped environments for developing apps locally with the Veltrix CLI. Code synced
-        into a sandbox stays private to this tenant and expires automatically when idle.
+        Develop apps locally with the Veltrix CLI. Synced files stay private to your organization and expire after inactivity.
       </p>
     </div>
-    <Button
-      variant="secondary"
-      size="sm"
-      onClick={onRefresh}
-      disabled={refreshDisabled}
-      leftIcon={<RefreshCw size={16} aria-hidden="true" />}
-    >
-      Refresh
-    </Button>
+    <div className="flex flex-wrap items-center gap-2">
+      {showAssurance && <Link to="/sandboxes/assurance" className="inline-flex min-h-9 items-center gap-2 rounded-lg border border-border bg-surface-raised px-3 py-2 text-sm font-medium text-content-primary hover:bg-surface-hover">
+        <ShieldCheck size={16} aria-hidden="true" /> Assurance Center
+      </Link>}
+      <Button
+        variant="secondary"
+        size="sm"
+        onClick={onRefresh}
+        disabled={refreshDisabled}
+        leftIcon={<RefreshCw size={16} aria-hidden="true" />}
+      >
+        Refresh
+      </Button>
+    </div>
   </div>
 )
 

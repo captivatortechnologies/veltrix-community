@@ -12,7 +12,7 @@ import prisma from '../../db'
 import { verifyToken, hasPermission } from '../../middlewares/authMiddleware'
 import { loggerService } from '../../module/logger/logger.service'
 import { createAppEventPublisher } from '../app-events/app-event-publisher'
-import { decryptCredentialSecrets } from '../../module/credential/credential.service'
+import { resolveAppCredential } from '../../module/okta-connector/renewal'
 import type { AppManifest } from '../../../../shared/types/app'
 
 /**
@@ -206,7 +206,7 @@ export async function registerAppRoutes(
                 where: { id: credentialId, customerId },
               })
               if (!raw) return null
-              const dec = decryptCredentialSecrets(raw)
+              const dec = await resolveAppCredential(raw)
               return {
                 id: dec.id,
                 name: dec.name,

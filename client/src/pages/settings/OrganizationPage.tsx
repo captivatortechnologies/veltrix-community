@@ -1,8 +1,10 @@
 import React, { useState, useEffect } from 'react';
+import { RecordLoadState } from '@/components/ui/RecordLoadState';
 import { getOrganization, updateOrganization, OrganizationDetails } from '../../services/organizationService';
 
 const OrganizationPage: React.FC = () => {
-  const [organization, setOrganization] = useState<OrganizationDetails>({
+  const [organization, setOrganization] = useState<OrganizationDetails | null>(null);
+  const [formData, setFormData] = useState<OrganizationDetails>({
     name: '',
     shortName: '',
     website: '',
@@ -19,26 +21,32 @@ const OrganizationPage: React.FC = () => {
   });
 
   const [isEditing, setIsEditing] = useState(false);
-  const [formData, setFormData] = useState<OrganizationDetails>(organization);
   const [isSaving, setIsSaving] = useState(false);
   const [logoPreview, setLogoPreview] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
+  const [attempt, setAttempt] = useState(0);
   useEffect(() => {
-    const fetchOrganizationData = async () => {
-      try {
-        setError(null);
-        const data = await getOrganization();
-        setOrganization(data);
-        setFormData(data);
-      } catch (err) {
-        console.error('Error fetching organization data:', err);
-        setError('Failed to load organization data. Please try again later.');
-      }
-    };
-    
-    fetchOrganizationData();
-  }, []);
+    let active = true;
+    getOrganization().then(data => {
+      if (!active) return;
+      setOrganization(data);
+      setFormData(data);
+    }).catch(() => {
+      if (active) setError('Could not load your organization. Check your connection and try again.');
+    });
+    return () => { active = false; };
+  }, [attempt]);
+
+  if (!organization) {
+    return (
+      <RecordLoadState
+        title="Organization Information"
+        error={error}
+        onRetry={() => { setError(null); setAttempt(value => value + 1); }}
+      />
+    );
+  }
 
   const handleInputChange = (e: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) => {
     const { name, value } = e.target;
@@ -65,6 +73,8 @@ const OrganizationPage: React.FC = () => {
     try {
       const updatedOrganization = await updateOrganization(formData);
       setOrganization(updatedOrganization);
+      setFormData(updatedOrganization);
+      setLogoPreview(null);
       setIsEditing(false);
     } catch (err) {
       console.error('Error updating organization:', err);
@@ -75,14 +85,15 @@ const OrganizationPage: React.FC = () => {
   };
 
   const handleCancel = () => {
+    setError(null);
     setFormData(organization);
     setLogoPreview(null);
     setIsEditing(false);
   };
 
   return (
-    <div className="bg-white dark:bg-gray-800 shadow rounded-lg p-6">
-      <div className="flex justify-between items-center mb-6">
+    <div className="bg-white dark:bg-gray-800 shadow rounded-xl p-4 sm:p-6 [overflow-wrap:anywhere]">
+      <div className="flex flex-wrap gap-3 justify-between items-center mb-6">
         <h1 className="text-2xl font-bold">Organization Information</h1>
         {!isEditing ? (
           <button
@@ -289,6 +300,7 @@ const OrganizationPage: React.FC = () => {
             <button
               type="button"
               onClick={handleCancel}
+              disabled={isSaving}
               className="px-4 py-2 border rounded text-gray-700 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-gray-700"
             >
               Cancel

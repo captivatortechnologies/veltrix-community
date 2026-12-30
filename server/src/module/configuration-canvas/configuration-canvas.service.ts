@@ -1,3 +1,7 @@
+import { rejectInlineClientSecrets } from '../okta-connector/rejectInlineClientSecrets'
+import { guardRemoval } from '../../core/pipeline-engine/relationships'
+import { reviewRecipients } from './review-mentions'
+import { canvasQueueFilters } from '../../core/pipeline-engine/queue-filters';
 import prisma from '../../db';
 import { ConfigCanvasStatus, ConfigActionType, Prisma } from '@prisma/client';
 
@@ -91,7 +95,7 @@ export const configurationCanvasService = {
   /**
    * Get all configuration canvases for a customer with pagination
    */
-  async getAll(customerId: string, query: ListConfigurationCanvasQueryType) {
+  async getAll(customerId: string, query: ListConfigurationCanvasQueryType, userId?: string) {
     loggerService.info(`Fetching configuration canvases for customer ${customerId}`);
 
     const { toolType, entityType, status, page, limit, sortBy, sortOrder } = query;
@@ -102,12 +106,14 @@ export const configurationCanvasService = {
       ...(toolType && { toolType }),
       ...(entityType && { entityType }),
       ...(status && { status }),
+      ...canvasQueueFilters(query, userId),
     };
 
     const [canvases, total] = await Promise.all([
       prisma.configurationCanvas.findMany({
         where,
         include: {
+          approvals: { select: { status: true } },
           sections: {
             include: {
               fields: {
@@ -128,7 +134,7 @@ export const configurationCanvasService = {
             select: { id: true, name: true, email: true },
           },
         },
-        orderBy: { [sortBy]: sortOrder },
+        orderBy: [{ [sortBy]: sortOrder }, { id: 'asc' }],
         skip,
         take: limit,
       }),
@@ -136,7 +142,13 @@ export const configurationCanvasService = {
     ]);
 
     return {
-      data: canvases,
+      data: canvases.map(({ approvals, ...canvas }) => ({
+        ...canvas,
+        approvalSummary: {
+          approved: approvals.filter(a => a.status === 'APPROVED').length,
+          total: approvals.length,
+        },
+      })),
       pagination: {
         page,
         limit,
@@ -197,6 +209,7 @@ export const configurationCanvasService = {
    * Create a new configuration canvas
    */
   async create(data: CreateConfigurationCanvasType, customerId: string, userId: string) {
+    rejectInlineClientSecrets(data.toolType,data.entityType,data.sections);
     loggerService.info(`Creating configuration canvas "${data.name}" for customer ${customerId}`);
     loggerService.info('[ConfigurationCanvasService] Creating - data to save:', {
       name: data.name,
@@ -205,7 +218,6 @@ export const configurationCanvasService = {
       entityType: data.entityType,
       tagIds: data.tagIds,
       sectionsCount: data.sections?.length || 0,
-      sections: data.sections,
       customerId,
       userId,
     });
@@ -347,7 +359,6 @@ export const configurationCanvasService = {
       status: data.status,
       tagIds: data.tagIds,
       sectionsCount: data.sections?.length || 0,
-      sections: data.sections,
       customerId,
       userId,
     });
@@ -368,6 +379,7 @@ export const configurationCanvasService = {
     if (!existing) {
       throw new Error('Configuration canvas not found');
     }
+    rejectInlineClientSecrets(existing.toolType,existing.entityType,data.sections);
 
     // Update in a transaction - capture newVersion for use outside transaction
     const newVersion = existing.version + 1;
@@ -735,6 +747,7 @@ export const configurationCanvasService = {
     }
 
     // Store canvas info before deletion for history
+    await guardRemoval(prisma, customerId, canvas.toolType, id);
     const canvasName = canvas.name;
 
     await prisma.configurationCanvas.delete({
@@ -876,7 +889,8 @@ export const configurationCanvasService = {
     environmentTagIds: string[],
     customerId: string,
     userId: string,
-    comment?: string
+    comment?: string,
+    independentReview = false
   ) {
     loggerService.info(`Submitting canvas ${id} for approval with ${approverIds.length} approvers`);
 
@@ -898,8 +912,32 @@ export const configurationCanvasService = {
       throw new Error('Only draft or changes-requested canvases can be submitted for approval');
     }
 
+    const authors = new Set([canvas.createdById, userId]);
+    if (independentReview && approverIds.some(id => authors.has(id))) {
+      throw new Error('Independent review requires someone other than the creator and submitter');
+    }
+
     if (approverIds.length === 0) {
       throw new Error('At least one approver is required');
+    }
+
+    // Resolve both sets in the canvas tenant before persisting any approval.
+    const reviewers = await prisma.user.findMany({
+      where: { id: { in: approverIds }, customerId, isActive: true },
+      select: { id: true, email: true },
+    });
+    if (reviewers.length !== approverIds.length ||
+        reviewers.some(user => user.email.toLowerCase().endsWith('.apikey.system.veltrix.internal'))) {
+      throw new Error('Choose active approvers from your organization. API identities cannot review changes.');
+    }
+    if (environmentTagIds.length) {
+      const targets = await prisma.tag.findMany({
+        where: { id: { in: environmentTagIds }, customerId },
+        select: { id: true },
+      });
+      if (targets.length !== environmentTagIds.length) {
+        throw new Error('Choose target environments from your organization.');
+      }
     }
 
     // On a re-request from CHANGES_REQUESTED we PRESERVE prior decisions: reviewers who
@@ -925,6 +963,9 @@ export const configurationCanvasService = {
         const existingApprovals = await tx.configurationCanvasApproval.findMany({
           where: { canvasId: id },
         });
+        if (independentReview && existingApprovals.some(row => row.approverId && authors.has(row.approverId))) {
+          throw new Error('Independent review conflicts with a previous reviewer. Save a new draft to restart review');
+        }
         const existingByApprover = new Map(existingApprovals.map((a) => [a.approverId, a]));
 
         for (const approverId of approverIds) {
@@ -997,6 +1038,7 @@ export const configurationCanvasService = {
             newStatus: ConfigCanvasStatus.PENDING_APPROVAL,
             approverIds,
             environmentTagIds,
+            ...(independentReview ? { independentReview: true } : {}),
           },
           userId,
           comment: comment || 'Submitted for approval',
@@ -1382,6 +1424,7 @@ export const configurationCanvasService = {
     const comments = await prisma.configurationCanvasComment.findMany({
       where: { canvasId: id },
       include: {
+        mentions: { select: { userId: true, handle: true } },
         user: { select: { id: true, name: true, email: true } },
       },
       orderBy: { createdAt: 'asc' },
@@ -1446,6 +1489,7 @@ export const configurationCanvasService = {
       }
     }
 
+    const recipients = await reviewRecipients(customerId, body);
     const comment = await prisma.configurationCanvasComment.create({
       data: {
         canvasId: id,
@@ -1453,8 +1497,10 @@ export const configurationCanvasService = {
         parentId: data.parentId ?? null,
         userId,
         body,
+        ...(recipients.length ? { mentions: { create: recipients } } : {}),
       },
       include: {
+        mentions: { select: { userId: true, handle: true } },
         user: { select: { id: true, name: true, email: true } },
       },
     });
@@ -1506,10 +1552,23 @@ export const configurationCanvasService = {
       updateData.resolved = data.resolved;
     }
 
+    const recipients = updateData.body !== undefined
+      ? await reviewRecipients(customerId, updateData.body) : undefined;
     return prisma.configurationCanvasComment.update({
       where: { id: commentId },
-      data: updateData,
+      data: recipients ? {
+        ...updateData,
+        mentions: {
+          deleteMany: recipients.length ? { userId: { notIn: recipients.map(p => p.userId) } } : {},
+          upsert: recipients.map(p => ({
+            where: { commentId_userId: { commentId, userId: p.userId } },
+            create: p,
+            update: { handle: p.handle },
+          })),
+        },
+      } : updateData,
       include: {
+        mentions: { select: { userId: true, handle: true } },
         user: { select: { id: true, name: true, email: true } },
       },
     });

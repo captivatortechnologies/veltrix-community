@@ -6,12 +6,12 @@
 // forming threads. Reviewers/authors can resolve and delete.
 // ========================================================================
 
-import React, { useCallback, useEffect, useState } from 'react'
+import React, { useCallback, useEffect, useRef, useState } from 'react'
 import { MessageSquare, CornerDownRight, Check, RotateCcw, Trash2, Loader2, Send } from 'lucide-react'
 import { configurationCanvasApi } from '@/components/shared/ConfigurationCanvas'
 import type { ReviewComment } from '@/components/shared/ConfigurationCanvas'
 import { Button } from '@/components/shared/Button'
-import { Textarea } from '@/components/shared/Textarea'
+import { MentionField, MentionText } from './MentionField'
 import { Badge } from '@/components/shared/Badge'
 import { useToast } from '@/components/shared/Toast'
 
@@ -45,7 +45,7 @@ interface CommentItemProps {
   canvasId: string
   currentUserId?: string
   canModerate?: boolean
-  onReply: (parentId: string, body: string) => Promise<void>
+  onReply: (parentId: string, body: string) => Promise<boolean>
   onToggleResolved: (comment: ReviewComment) => Promise<void>
   onDelete: (comment: ReviewComment) => Promise<void>
   busyId: string | null
@@ -62,6 +62,22 @@ const CommentItem: React.FC<CommentItemProps> = ({
   onDelete,
   busyId,
 }) => {
+  const [editing, setEditing] = useState(false)
+  const [editBody, setEditBody] = useState(comment.body)
+  const [saved, setSaved] = useState<ReviewComment>()
+  const toast = useToast()
+  const displayed = saved && saved.id === comment.id && saved.updatedAt >= comment.updatedAt ? saved : comment
+  async function saveEdit() {
+    if (!editBody.trim() || submitting) return
+    setSubmitting(true)
+    try {
+      const updated = await configurationCanvasApi.updateComment(canvasId, comment.id, { body: editBody.trim() })
+      setSaved(updated)
+      setEditing(false)
+      window.dispatchEvent(new Event('veltrix:mentions'))
+    } catch { toast.error('Could not save this comment. Your edit is still here.') }
+    finally { setSubmitting(false) }
+  }
   const [replyOpen, setReplyOpen] = useState(false)
   const [replyBody, setReplyBody] = useState('')
   const [submitting, setSubmitting] = useState(false)
@@ -74,7 +90,7 @@ const CommentItem: React.FC<CommentItemProps> = ({
     if (!replyBody.trim()) return
     setSubmitting(true)
     try {
-      await onReply(comment.id, replyBody.trim())
+      if (!await onReply(comment.id, replyBody.trim())) return
       setReplyBody('')
       setReplyOpen(false)
     } finally {
@@ -85,6 +101,9 @@ const CommentItem: React.FC<CommentItemProps> = ({
   return (
     <div
       className={depth > 0 ? 'mt-3 border-l-2 border-gray-200 pl-4 dark:border-gray-700' : 'mt-3'}
+      id={"review-comment-" + comment.id}
+      data-canvas={canvasId}
+      tabIndex={-1}
       data-testid="review-comment"
     >
       <div className="rounded-lg border border-gray-200 bg-white p-3 dark:border-gray-700 dark:bg-gray-800">
@@ -105,9 +124,18 @@ const CommentItem: React.FC<CommentItemProps> = ({
               )}
             </div>
             <p className="mt-1 whitespace-pre-wrap break-words text-sm text-gray-700 dark:text-gray-200">
-              {comment.body}
+              <MentionText body={displayed.body} mentions={displayed.mentions} />
             </p>
+            {editing && <div className="mt-2">
+              <MentionField autoFocus aria-label="Edit comment" value={editBody} canvasId={canvasId} onValue={setEditBody} disabled={submitting} rows={3} />
+              <div className="mt-2 flex justify-end gap-2">
+                <Button variant="ghost" size="sm" onClick={() => setEditing(false)}>Cancel</Button>
+                <Button size="sm" disabled={!editBody.trim() || submitting} onClick={() => void saveEdit()}>Save changes</Button>
+              </div>
+            </div>}
             <div className="mt-2 flex flex-wrap items-center gap-3">
+              {isAuthor && !editing && <button type="button" className="text-xs font-medium text-content-secondary hover:underline"
+                onClick={() => { setEditBody(displayed.body); setEditing(true) }}>Edit comment</button>}
               <button
                 type="button"
                 onClick={() => setReplyOpen((v) => !v)}
@@ -151,9 +179,10 @@ const CommentItem: React.FC<CommentItemProps> = ({
 
             {replyOpen && (
               <div className="mt-3">
-                <Textarea
+                <MentionField canvasId={canvasId}
                   value={replyBody}
-                  onChange={(e) => setReplyBody(e.target.value)}
+                  disabled={submitting}
+                  onValue={setReplyBody}
                   placeholder="Write a reply…"
                   rows={2}
                   aria-label="Reply"
@@ -211,47 +240,62 @@ export const CommentThread: React.FC<CommentThreadProps> = ({
   const toast = useToast()
   const [comments, setComments] = useState<ReviewComment[]>([])
   const [loading, setLoading] = useState(true)
-  const [newBody, setNewBody] = useState('')
+  const [loadFailed, setLoadFailed] = useState(false)
+  const [drafts, setDrafts] = useState<Record<string, string>>({})
+  const scope = canvasId + ':' + (historyId ?? '')
+  const newBody = drafts[scope] ?? ''
+  const activeScope = useRef(scope)
+  const requestId = useRef<symbol | null>(null)
   const [posting, setPosting] = useState(false)
   const [busyId, setBusyId] = useState<string | null>(null)
 
   const load = useCallback(async () => {
+    if (scope !== activeScope.current) return
+    const id = Symbol()
+    requestId.current = id
     setLoading(true)
+    setLoadFailed(false)
     try {
       const data = await configurationCanvasApi.getComments(canvasId, { historyId })
-      setComments(data)
-    } catch (err) {
-      toast.error(err instanceof Error ? err.message : 'Failed to load comments')
+      if (id === requestId.current) setComments(data)
+    } catch {
+      if (id === requestId.current) setLoadFailed(true)
     } finally {
-      setLoading(false)
+      if (id === requestId.current) setLoading(false)
     }
-  }, [canvasId, historyId, toast])
+  }, [canvasId, historyId, scope])
 
   useEffect(() => {
+    activeScope.current = scope
     void load()
-  }, [load])
+    return () => { requestId.current = null }
+  }, [load, scope])
 
   const postComment = useCallback(async () => {
     if (!newBody.trim()) return
     setPosting(true)
     try {
       await configurationCanvasApi.addComment(canvasId, { body: newBody.trim(), historyId })
-      setNewBody('')
+      window.dispatchEvent(new Event('veltrix:mentions'))
+      setDrafts(previous => ({ ...previous, [scope]: '' }))
       await load()
     } catch (err) {
       toast.error(err instanceof Error ? err.message : 'Failed to add comment')
     } finally {
       setPosting(false)
     }
-  }, [newBody, canvasId, historyId, load, toast])
+  }, [newBody, canvasId, historyId, load, toast, scope])
 
   const handleReply = useCallback(
     async (parentId: string, body: string) => {
       try {
         await configurationCanvasApi.addComment(canvasId, { body, parentId, historyId })
+        window.dispatchEvent(new Event('veltrix:mentions'))
         await load()
+        return true
       } catch (err) {
         toast.error(err instanceof Error ? err.message : 'Failed to reply')
+        return false
       }
     },
     [canvasId, historyId, load, toast],
@@ -277,6 +321,7 @@ export const CommentThread: React.FC<CommentThreadProps> = ({
       setBusyId(comment.id)
       try {
         await configurationCanvasApi.deleteComment(canvasId, comment.id)
+        window.dispatchEvent(new Event('veltrix:mentions'))
         await load()
       } catch (err) {
         toast.error(err instanceof Error ? err.message : 'Failed to delete comment')
@@ -299,6 +344,11 @@ export const CommentThread: React.FC<CommentThreadProps> = ({
       {loading ? (
         <div className="flex items-center justify-center py-8" role="status" aria-label="Loading comments">
           <Loader2 className="h-5 w-5 animate-spin text-indigo-600" />
+        </div>
+      ) : loadFailed ? (
+        <div role="alert" className="flex flex-wrap items-center justify-between gap-2 py-3 text-sm text-content-secondary">
+          Comments unavailable.
+          <Button variant="secondary" size="sm" onClick={() => void load()}>Retry comments</Button>
         </div>
       ) : comments.length === 0 ? (
         <p className="py-4 text-sm text-gray-500 dark:text-gray-400">
@@ -325,9 +375,12 @@ export const CommentThread: React.FC<CommentThreadProps> = ({
 
       {/* New top-level comment */}
       <div className="mt-4 border-t border-gray-200 pt-4 dark:border-gray-700">
-        <Textarea
+        <MentionField canvasId={canvasId}
           value={newBody}
-          onChange={(e) => setNewBody(e.target.value)}
+          disabled={posting}
+          onValue={value => {
+            setDrafts(previous => ({ ...previous, [scope]: value }))
+          }}
           placeholder="Add a review comment…"
           rows={3}
           aria-label="Add a comment"

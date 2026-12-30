@@ -199,6 +199,7 @@ function validateManifest(data: Record<string, any>, filePath: string): AppManif
             onboarding: {
               provider: data.connection.onboarding.provider,
               label: data.connection.onboarding.label,
+              description: data.connection.onboarding.description,
               onboardingHandler: data.connection.onboarding.onboardingHandler,
               params: data.connection.onboarding.params
                 ? {

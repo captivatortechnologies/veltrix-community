@@ -15,6 +15,7 @@ interface FeatureFlags {
     cognito: { enabled: boolean }
     google: { enabled: boolean }
     microsoft: { enabled: boolean }
+    oidc: { enabled: boolean }
   }
   pipeline: {
     driftDetection: { enabled: boolean; intervalMinutes: number }
@@ -34,7 +35,7 @@ const defaultFlags: FeatureFlags = {
   // Cognito/Google/Microsoft are optional SSO providers layered on top of the
   // default LOCAL (bcrypt+JWT) auth — all default off so a fresh self-hosted
   // instance never has a hard dependency on an external identity provider.
-  oauth: { cognito: { enabled: false }, google: { enabled: false }, microsoft: { enabled: false } },
+  oauth: { cognito: { enabled: false }, google: { enabled: false }, microsoft: { enabled: false }, oidc: { enabled: false } },
   pipeline: {
     driftDetection: { enabled: true, intervalMinutes: 60 },
     canaryDeployments: { enabled: true },

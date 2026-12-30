@@ -5,6 +5,8 @@ import { Plus, Layers, FileText, ChevronDown, ChevronRight } from 'lucide-react'
 import { CanvasAreaProps, ConfigSection } from '../types';
 import { ConfigSectionComponent } from './ConfigSection';
 
+import type { FieldTarget } from './FieldNavigator';
+
 interface SectionGroup {
   confFile: string;
   sections: ConfigSection[];
@@ -19,7 +21,8 @@ interface SectionGroup {
  * - Visual grouping by conf file
  * - Empty state when no sections exist
  */
-export const CanvasArea: React.FC<CanvasAreaProps> = ({
+export const CanvasArea: React.FC<CanvasAreaProps & { focusTarget?: FieldTarget }> = ({
+  focusTarget,
   sections,
   onSectionChange,
   onSectionDelete,
@@ -57,6 +60,18 @@ export const CanvasArea: React.FC<CanvasAreaProps> = ({
 
   // Track collapsed groups
   const [collapsedGroups, setCollapsedGroups] = React.useState<Set<string>>(new Set());
+
+  // A jump opens a collapsed file group before the parent focuses its field.
+  const file = sections.find(section => section.id === focusTarget?.sectionId)?.confFile || 'Ungrouped';
+  React.useLayoutEffect(() => {
+    if (!focusTarget) return;
+    setCollapsedGroups(previous => {
+      if (!previous.has(file)) return previous;
+      const next = new Set(previous);
+      next.delete(file);
+      return next;
+    });
+  }, [focusTarget, file]);
 
   const toggleGroup = (confFile: string) => {
     setCollapsedGroups((prev) => {

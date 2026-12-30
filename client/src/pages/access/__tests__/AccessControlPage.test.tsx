@@ -18,6 +18,11 @@ const renderPage = () =>
   );
 
 describe('AccessControlPage', () => {
+  it('opens the requested role tab from a direct link', async () => {
+    render(<MemoryRouter initialEntries={['/access-control?tab=roles']}><AccessControlPage /></MemoryRouter>);
+    expect(await screen.findByText('ROLE MGMT STUB')).toBeInTheDocument();
+    expect(screen.getByRole('tab', { name: 'Role Management' })).toHaveAttribute('aria-selected', 'true');
+  });
   beforeEach(() => vi.clearAllMocks());
 
   // Community Edition ships RBAC + SSO/IdP free — there is no subscription

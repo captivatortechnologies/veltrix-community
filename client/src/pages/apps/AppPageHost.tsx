@@ -343,7 +343,7 @@ const AppPageHost: React.FC<AppPageHostProps> = ({ loadBundle = loadAppClientBun
             navbar or the viewport bottom. Config-canvas and pipeline surfaces
             add their own padding, so this lives here (not in AppShell) to avoid
             double-padding them. */}
-        <div className="p-4 sm:p-6">
+        <div className="min-w-0 p-3 [overflow-wrap:anywhere] sm:p-6">
           {/* Generic, per-tenant upgrade banner shown above every app bundle
               page (Overview included): reflects the tenant's installed version
               vs the latest release, and opens the release-notes + upgrade modal.

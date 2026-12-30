@@ -1,5 +1,6 @@
 import './App.css'
-import { lazy, Suspense } from 'react'
+import { Menu, X } from 'lucide-react'
+import { lazy, Suspense, useRef, useEffect } from 'react'
 import { BrowserRouter, Routes, Route, Navigate } from 'react-router-dom'
 import Navbar from './components/ui/Navbar'
 import Sidebar from './components/ui/Sidebar'
@@ -40,6 +41,7 @@ const KeysTokenPage = lazy(() => import('./pages/settings/KeysTokenPage'));
 const LogsPage = lazy(() => import('./pages/settings/LogsPage'));
 const ConnectivityPage = lazy(() => import('./pages/settings/ConnectivityPage'));
 const DriftDetectionPage = lazy(() => import('./pages/settings/DriftDetectionPage'));
+const AIWorkspace = lazy(() => import('./features/copilot/AIWorkspace'));
 const TicketingPage = lazy(() => import('./pages/settings/TicketingPage'));
 const CloudAccountsPage = lazy(() => import('./pages/settings/CloudAccountsPage'));
 const RemoteAccessPage = lazy(() => import('./pages/settings/RemoteAccessPage'));
@@ -65,6 +67,7 @@ const AppPipelinePage = lazy(() => import('./pages/apps/AppPipelinePage'));
 
 // Sandbox pages (developer sandboxes for the Veltrix CLI dev loop)
 const SandboxesPage = lazy(() => import('./pages/sandboxes/SandboxesPage'));
+const AssurancePage = lazy(() => import('./pages/sandboxes/AssurancePage'));
 const SandboxDetailPage = lazy(() => import('./pages/sandboxes/SandboxDetailPage'));
 
 // Pipeline pages
@@ -85,12 +88,43 @@ const ResourceUsagePage = lazy(() => import('./pages/reports/ResourceUsage/index
 
 // Layout component for authenticated pages with sidebar
 const AuthenticatedLayout: React.FC<{ children: React.ReactNode }> = ({ children }) => {
+  const drawer = useRef<HTMLDialogElement>(null)
+  useEffect(() => {
+    const desktop = window.matchMedia?.('(min-width: 768px)')
+    const close = () => drawer.current?.close()
+    desktop?.addEventListener('change', close)
+    return () => desktop?.removeEventListener('change', close)
+  }, [])
   return (
-    <div className="flex h-screen bg-white dark:bg-gray-900 text-gray-900 dark:text-gray-100">
-      <Sidebar />
+    <div className="flex h-dvh bg-surface text-content-primary">
+      <a href="#main-content" className="sr-only focus:not-sr-only focus:fixed focus:left-3 focus:top-3 focus:z-50 focus:rounded-lg focus:bg-surface-raised focus:px-4 focus:py-3 focus:shadow-lg">
+        Skip to content
+      </a>
+      <div className="hidden md:flex"><Sidebar /></div>
+      <dialog
+        ref={drawer}
+        aria-label="Navigation"
+        className="m-0 h-dvh max-h-none bg-gray-800 p-0 backdrop:bg-black/50"
+        onClick={event => {
+          if (event.target === event.currentTarget || (event.target as Element).closest('a')) drawer.current?.close()
+        }}
+      >
+        <div className="flex">
+          <Sidebar />
+          <button aria-label="Close navigation" className="self-start p-3 text-white" onClick={() => drawer.current?.close()}>
+            <X size={20} />
+          </button>
+        </div>
+      </dialog>
       <div className="flex-1 flex flex-col overflow-hidden">
-        <Navbar />
-        <main className="flex-1 overflow-y-auto px-2 py-6">
+        <div className="flex shrink-0 items-center bg-slate-800 dark:bg-slate-900">
+          <button aria-label="Open navigation" aria-haspopup="dialog" onClick={() => drawer.current?.showModal()}
+            className="ml-1 p-3 text-white md:hidden">
+            <Menu size={22} />
+          </button>
+          <div className="min-w-0 flex-1"><Navbar /></div>
+        </div>
+        <main id="main-content" tabIndex={-1} className="min-w-0 flex-1 overflow-y-auto px-4 py-4 sm:px-6 sm:py-6">
           <div className="w-full">
             <Breadcrumbs />
             <Suspense fallback={<LoadingFallback />}>
@@ -134,7 +168,6 @@ function App() {
               )
             } />
 
-            {/* Reports routes with nested child routes */}
             <Route path="/reports" element={
               isAuthenticated() ? (
                 <AuthenticatedLayout>
@@ -143,57 +176,13 @@ function App() {
               ) : (
                 <Navigate to="/login" />
               )
-            } />
-
-            <Route path="/reports/security-overview" element={
-              isAuthenticated() ? (
-                <AuthenticatedLayout>
-                  <SecurityOverviewPage />
-                </AuthenticatedLayout>
-              ) : (
-                <Navigate to="/login" />
-              )
-            } />
-
-            <Route path="/reports/compliance" element={
-              isAuthenticated() ? (
-                <AuthenticatedLayout>
-                  <CompliancePage />
-                </AuthenticatedLayout>
-              ) : (
-                <Navigate to="/login" />
-              )
-            } />
-
-            <Route path="/reports/audit-logs" element={
-              isAuthenticated() ? (
-                <AuthenticatedLayout>
-                  <AuditLogsPage />
-                </AuthenticatedLayout>
-              ) : (
-                <Navigate to="/login" />
-              )
-            } />
-
-            <Route path="/reports/user-activity" element={
-              isAuthenticated() ? (
-                <AuthenticatedLayout>
-                  <UserActivityPage />
-                </AuthenticatedLayout>
-              ) : (
-                <Navigate to="/login" />
-              )
-            } />
-
-            <Route path="/reports/resource-usage" element={
-              isAuthenticated() ? (
-                <AuthenticatedLayout>
-                  <ResourceUsagePage />
-                </AuthenticatedLayout>
-              ) : (
-                <Navigate to="/login" />
-              )
-            } />
+            }>
+              <Route path="security-overview" element={<SecurityOverviewPage />} />
+              <Route path="compliance" element={<CompliancePage />} />
+              <Route path="audit-logs" element={<AuditLogsPage />} />
+              <Route path="user-activity" element={<UserActivityPage />} />
+              <Route path="resource-usage" element={<ResourceUsagePage />} />
+            </Route>
 
             <Route path="/settings" element={
               isAuthenticated() ? (
@@ -209,6 +198,17 @@ function App() {
               isAuthenticated() ? (
                 <AuthenticatedLayout>
                   <ConnectivityPage />
+                </AuthenticatedLayout>
+              ) : (
+                <Navigate to="/login" />
+              )
+            } />
+
+            <Route path="/settings/ai-agents" element={<Navigate to="/settings/ai?tab=agents" replace />} />
+            <Route path="/settings/ai" element={
+              isAuthenticated() ? (
+                <AuthenticatedLayout>
+                  <AIWorkspace />
                 </AuthenticatedLayout>
               ) : (
                 <Navigate to="/login" />
@@ -403,6 +403,16 @@ function App() {
               isAuthenticated() ? (
                 <AuthenticatedLayout>
                   <SandboxesPage />
+                </AuthenticatedLayout>
+              ) : (
+                <Navigate to="/login" />
+              )
+            } />
+
+            <Route path="/sandboxes/assurance" element={
+              isAuthenticated() ? (
+                <AuthenticatedLayout>
+                  <AssurancePage />
                 </AuthenticatedLayout>
               ) : (
                 <Navigate to="/login" />

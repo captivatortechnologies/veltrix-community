@@ -1,3 +1,7 @@
+import { resolveReferences } from './relationships'
+import {saveCollectorCheck, type CollectorSource} from './collector-checks'
+import { compareDriftExport, usesDriftExport } from './drift-export'
+import { narrowToEnvironment } from './environment-scope'
 // ========================================================================
 // Drift Detector
 //
@@ -12,7 +16,7 @@ import type { DriftDiff } from '../../../../shared/types/pipeline'
 import { createPlatformDataApi } from './platform-data-api'
 import { canvasItemsOf } from './canvasSnapshot'
 import { effectiveDriftFrequency, isDue } from './drift-schedule'
-import { decryptCredentialSecrets } from '../../module/credential/credential.service'
+import { resolveAppCredential } from '../../module/okta-connector/renewal'
 import { resolvePermissionSnapshotForUser, type PermissionSnapshot } from '../../lib/permissions'
 
 /** Empty, non-privileged snapshot for the 'system' pseudo-user (no instance owner found for the tenant). */
@@ -36,6 +40,12 @@ export function snapshotSections(
   return Array.isArray(sections) ? (sections as Array<{ id?: string; name: string; fields?: unknown }>) : undefined
 }
 
+/** Connectivity/read failures are observations about the check, not configuration changes. */
+export function isCheckFailure(diff: DriftDiff): boolean {
+  return /^(reachable|readable|accessible|available)$/i.test(String(diff.expected)) ||
+    /^(unreachable|unreadable|list failed|read failed|connection failed|request failed|error:)/i.test(String(diff.actual))
+}
+
 export class DriftDetector {
   constructor(
     private db: PrismaClient,
@@ -46,104 +56,118 @@ export class DriftDetector {
    * Run drift detection for all deployed configurations in an environment.
    * Called by a scheduled BullMQ job (e.g. hourly for prod, daily for staging).
    */
-  async detectAll(customerId: string, environmentId: string): Promise<void> {
-    // Find all SUCCEEDED deployments for this customer/environment
-    const deployments = await this.db.deployment.findMany({
-      where: {
-        customerId,
-        environmentId,
-        status: 'SUCCEEDED',
-      },
-      orderBy: { completedAt: 'desc' },
-      distinct: ['canvasId'], // Only latest deployment per canvas
-      include: {
-        canvas: { include: { sections: { include: { fields: true } } } },
-      },
+  private async latestDeployments(customerId: string, canvasId?: string, environmentId?: string) {
+    return this.db.deployment.findMany({
+      where: { customerId, ...(canvasId ? { canvasId } : {}), ...(environmentId ? { environmentId } : {}), status: 'SUCCEEDED' },
+      orderBy: [{ completedAt: 'desc' }, { id: 'desc' }],
+      distinct: ['canvasId', 'environmentId'],
+      include: { canvas: { include: { sections: { include: { fields: true } } } } },
     })
+  }
 
-    for (const deployment of deployments) {
+  private async runDeployment(deployment: Awaited<ReturnType<DriftDetector['latestDeployments']>>[number]) {
+    let error: string | null = null
+    try {
       await this.detectForDeployment(deployment)
+    } catch (err) {
+      error = err instanceof Error ? err.message : 'Drift check failed'
+      throw err
+    } finally {
+      await this.db.deployment.update({ where: { id: deployment.id }, data: { lastDriftCheckAt: new Date(), lastDriftCheckError: error } })
     }
   }
 
-  /**
-   * On-demand drift check for a SINGLE configuration (its latest SUCCEEDED
-   * deployment). Powers the "Check drift now" button on a config; runs inline so
-   * the caller can return fresh records immediately (no queue dependency).
-   */
-  async detectForCanvas(customerId: string, canvasId: string): Promise<void> {
-    const deployment = await this.db.deployment.findFirst({
-      where: { customerId, canvasId, status: 'SUCCEEDED' },
-      orderBy: { completedAt: 'desc' },
-      include: {
-        canvas: { include: { sections: { include: { fields: true } } } },
-      },
-    })
-    if (!deployment) return
-    await this.detectForDeployment(deployment)
-  }
-
-  /**
-   * On-demand check for ONE canvas that finalizes the async check state (run by
-   * the `pipeline-drift-canvas` worker after the controller enqueues it): detect,
-   * then mark the canvas IDLE and stamp lastDriftCheckAt — always, even if
-   * detection found nothing or threw — so the client's poll ends cleanly.
-   */
-  async detectForCanvasAndFinalize(customerId: string, canvasId: string): Promise<void> {
+  private async finalize(customerId: string, canvasId: string, work: () => Promise<void>) {
+    let error: string | null = null
     try {
-      await this.detectForCanvas(customerId, canvasId)
+      await work()
+    } catch (err) {
+      error = err instanceof Error ? err.message : 'Drift check failed'
+      throw err
     } finally {
       await this.db.configurationCanvas.updateMany({
         where: { id: canvasId, customerId },
-        data: { driftCheckState: 'IDLE', lastDriftCheckAt: new Date() },
+        data: { driftCheckState: 'IDLE', lastDriftCheckAt: new Date(), lastDriftCheckError: error },
       })
     }
   }
 
-  /**
-   * On-demand drift check for ALL of a tenant's deployed configs across every
-   * environment they've deployed to. Powers the Drift page's "Check drift now".
-   */
-  async detectForCustomer(customerId: string): Promise<void> {
-    const envs = await this.db.deployment.findMany({
-      where: { customerId, status: 'SUCCEEDED' },
-      distinct: ['environmentId'],
-      select: { environmentId: true },
-    })
-    for (const { environmentId } of envs) {
-      await this.detectAll(customerId, environmentId)
+  private async runDeployments(deployments: Awaited<ReturnType<DriftDetector['latestDeployments']>>) {
+    const errors: string[] = []
+    for (const deployment of deployments) {
+      try { await this.runDeployment(deployment) }
+      catch (err) { errors.push(err instanceof Error ? err.message : 'Drift check failed') }
     }
+    if (errors.length) throw new Error(errors.join('; '))
   }
 
-  /**
-   * Scheduled sweep across the whole platform: every tenant/environment pair that
-   * has a SUCCEEDED deployment gets a detection run. Invoked by the recurring
-   * `pipeline-drift-sweep` job (see drift.jobs.ts). Each pair is isolated so one
-   * tenant's failure never aborts the sweep.
-   */
-  async sweepAll(): Promise<void> {
-    // Frequency-aware: one row per deployed canvas; run only the configs that are
-    // DUE per their effective schedule (per-app override → tenant default →
-    // built-in), reusing lastDriftCheckAt as the clock. `off` skips entirely.
-    const canvases = await this.db.deployment.findMany({
-      where: { status: 'SUCCEEDED' },
-      distinct: ['canvasId'],
-      select: { customerId: true, canvasId: true, appId: true, canvas: { select: { lastDriftCheckAt: true } } },
-    })
-    const now = Date.now()
-    const { loggerService } = await import('../../module/logger/logger.service')
-    let ran = 0
-    for (const c of canvases) {
-      try {
-        const frequency = await effectiveDriftFrequency(this.db, c.customerId, c.appId)
-        if (!isDue(frequency, c.canvas?.lastDriftCheckAt ?? null, now)) continue
-        await this.detectForCanvasAndFinalize(c.customerId, c.canvasId)
-        ran++
-      } catch (err) {
-        loggerService.error(`Drift sweep failed for canvas ${c.canvasId}:`, err)
-      }
+  async detectAll(customerId: string, environmentId: string): Promise<void> {
+    const deployments = await this.latestDeployments(customerId, undefined, environmentId)
+    const errors: string[] = []
+    for (const deployment of deployments) {
+      try { await this.finalize(customerId, deployment.canvasId, () => this.runDeployments([deployment])) }
+      catch (err) { errors.push(err instanceof Error ? err.message : 'Drift check failed') }
     }
-    loggerService.info(`[Drift] Sweep evaluated ${canvases.length} config(s), checked ${ran} due`)
+    if (errors.length) throw new Error(errors.join('; '))
+  }
+
+  async detectForCanvas(customerId: string, canvasId: string): Promise<void> {
+    const deployments = await this.latestDeployments(customerId, canvasId)
+    if (!deployments.length) throw new Error('No successful deployment is available to verify')
+    await this.runDeployments(deployments)
+  }
+
+  async detectForCanvasAndFinalize(customerId: string, canvasId: string): Promise<void> {
+    await this.finalize(customerId, canvasId, () => this.detectForCanvas(customerId, canvasId))
+  }
+
+  /** Verify precisely the environment belonging to a particular incident. */
+  async verifyIncident(customerId: string, canvasId: string, environmentId: string): Promise<void> {
+    const deployments = await this.latestDeployments(customerId, canvasId, environmentId)
+    if (!deployments.length) throw new Error('No successful deployment is available to verify')
+    await this.finalize(customerId, canvasId, () => this.runDeployments(deployments))
+  }
+
+  async detectForCustomer(customerId: string): Promise<void> {
+    const deployments = await this.latestDeployments(customerId)
+    const canvasIds = [...new Set(deployments.map(d => d.canvasId))]
+    const errors: string[] = []
+    for (const canvasId of canvasIds) {
+      try { await this.detectForCanvasAndFinalize(customerId, canvasId) }
+      catch (err) { errors.push(err instanceof Error ? err.message : 'Drift check failed') }
+    }
+    if (errors.length) throw new Error(errors.join('; '))
+  }
+
+  async sweepAll(): Promise<void> {
+    const deployments = await this.db.deployment.findMany({
+      where: { status: 'SUCCEEDED' },
+      orderBy: [{ completedAt: 'desc' }, { id: 'desc' }],
+      distinct: ['canvasId', 'environmentId'],
+      include: { canvas: { include: { sections: { include: { fields: true } } } } },
+    })
+    // Each environment has its own last check. A manual check in staging
+    // must not postpone an overdue production check for the same canvas.
+    const now = Date.now()
+    const schedules = new Map<string, Awaited<ReturnType<typeof effectiveDriftFrequency>>>()
+    const due = new Map<string, typeof deployments>()
+    for (const d of deployments) {
+      const key = JSON.stringify([d.customerId, d.appId])
+      let frequency = schedules.get(key)
+      if (!frequency) {
+        frequency = await effectiveDriftFrequency(this.db, d.customerId, d.appId)
+        schedules.set(key, frequency)
+      }
+      if (!isDue(frequency, d.lastDriftCheckAt, now)) continue
+      const group = due.get(d.canvasId) || []
+      group.push(d)
+      due.set(d.canvasId, group)
+    }
+    const { loggerService } = await import('../../module/logger/logger.service')
+    for (const [canvasId, group] of due) {
+      try { await this.finalize(group[0].customerId, canvasId, () => this.runDeployments(group)) }
+      catch (err) { loggerService.error(`Drift sweep failed for canvas ${canvasId}:`, err) }
+    }
   }
 
   /**
@@ -154,18 +178,24 @@ export class DriftDetector {
     customerId: string
     environmentId: string
     canvasId: string
+    id?: string
+    completedAt?: Date | null
+    lastDriftCheckAt?: Date | null
     historyId: string
     triggeredById: string
-    canvas: { entityType: string; name: string; toolType: string; sections: Array<{ name: string; fields: Array<{ key: string; value: unknown }> }> }
+    canvas: { entityType: string; name: string; toolType: string; version?: number; sections: Array<{ name: string; fields: Array<{ key: string; value: unknown }> }> }
   }): Promise<void> {
     const handlers = this.getHandlers(deployment.appId, deployment.canvas.entityType)
-    if (!handlers?.driftDetect) return
+    if (!handlers?.driftDetect) throw new Error('This configuration does not support drift verification')
 
     const configType = await this.db.appConfigurationType.findFirst({
-      where: { appId: deployment.appId, configTypeId: deployment.canvas.entityType },
+      // Deployment stores the slug. The configuration type references App.id.
+      where: { app: { appId: deployment.appId }, configTypeId: deployment.canvas.entityType },
     })
+    if (!configType) throw new Error('Cannot verify drift without the registered configuration type')
 
-    const components = await this.db.component.findMany({
+    const candidates = await this.db.component.findMany({
+      include: { tags: true },
       where: {
         customerId: deployment.customerId,
         ...(configType?.componentTypes?.length
@@ -174,17 +204,66 @@ export class DriftDetector {
       },
     })
 
+    const components = narrowToEnvironment(candidates, deployment.environmentId)
+    if (deployment.appId === 'okta-identity' && (components.length !== 1 ||
+      !components[0].type.includes('okta-org') || !components[0].tags.some(t => t.tagId === deployment.environmentId))) {
+      throw new Error('Select exactly one registered Okta organization in the target environment.')
+    }
+
     const env = await this.db.tag.findUniqueOrThrow({ where: { id: deployment.environmentId } })
     const user = await this.db.user.findFirst({ where: { customerId: deployment.customerId, isPlatformAdmin: true } })
 
     const snapshot = await this.db.configurationCanvasHistory.findUnique({
-      where: { id: deployment.historyId },
+      where: { id: deployment.historyId, canvasId: deployment.canvasId },
     })
 
-    if (!snapshot) return
+    if (!snapshot) throw new Error('The deployed configuration snapshot is unavailable')
+    if (!snapshotSections(snapshot.snapshot) && deployment.canvas.version != null && snapshot.version !== deployment.canvas.version) {
+      throw new Error('The deployed fields are unavailable. Cannot compare a newer canvas version.')
+    }
+    if (!components.length) throw new Error('No deployment targets are available to verify')
+    const errors: string[] = []
 
     for (const component of components) {
+      const scope = {
+        appId: deployment.appId, configTypeId: deployment.canvas.entityType,
+        customerId: deployment.customerId, canvasId: deployment.canvasId,
+        environmentId: deployment.environmentId, componentId: component.id, targetHostname: component.hostname,
+      }
+      const saveObservation = async (diffs: DriftDiff[], checked: boolean) => {
+        if (diffs.length) {
+          await this.recordDrift(deployment, component, diffs)
+        } else if (checked) {
+          // Resolve any existing drift records for this component
+          await this.db.driftRecord.updateMany({
+            where: {
+              appId: deployment.appId,
+              configTypeId: deployment.canvas.entityType,
+              canvasId: deployment.canvasId,
+              environmentId: deployment.environmentId,
+              customerId: deployment.customerId,
+              componentId: component.id,
+              isResolved: false,
+            },
+            data: { isResolved: true, resolvedAt: new Date(), resolvedAction: 'drift_cleared' },
+          })
+        }
+      }
       try {
+        if (usesDriftExport(scope.appId, scope.configTypeId)) {
+          let source: CollectorSource = 'unknown'
+          let state: 'changed' | 'matched' | 'failed' = 'failed'
+          try {
+            const diffs = await compareDriftExport(scope, deployment, snapshotSections(snapshot.snapshot), value => { source = value })
+            await saveObservation(diffs, true)
+            state = diffs.length ? 'changed' : 'matched'
+          } finally {
+            if (deployment.id) {
+              await saveCollectorCheck(this.db, scope.customerId, deployment.id, scope.appId + '/' + scope.configTypeId, source, state)
+            }
+          }
+          continue
+        }
         const connectivity = await this.db.componentConnectivity.findUnique({
           where: { componentId: component.id },
         })
@@ -193,11 +272,13 @@ export class DriftDetector {
         // the tool's first credential. Secrets are encrypted at rest — decrypt
         // before handing to handlers.
         const rawCredential = component.credentialId
-          ? await this.db.credential.findUnique({ where: { id: component.credentialId } })
+          ? await this.db.credential.findFirst({ where: { id: component.credentialId, customerId: deployment.customerId } })
           : await this.db.credential.findFirst({
               where: { toolId: component.toolId, customerId: component.customerId },
             })
-        const credential = rawCredential ? decryptCredentialSecrets(rawCredential) : null
+        const credential = rawCredential ? await resolveAppCredential(rawCredential) : null
+
+        if (!credential && configType?.requiresCred !== false) throw new Error('Missing drift verification credential')
 
         // Resolve this server's connectivity provider — its explicit choice
         // (component.connectivityProviderId) first, else the tenant default —
@@ -236,13 +317,14 @@ export class DriftDetector {
             name: deployment.canvas.name,
             toolType: deployment.canvas.toolType,
             entityType: deployment.canvas.entityType,
-            ...canvasItemsOf(deployment.canvas.sections),
+            // Some handlers read canvas, others deployedConfig. Both must use the deployed version.
+            ...canvasItemsOf(snapshotSections(snapshot.snapshot) ?? deployment.canvas.sections),
             snapshot: snapshot.snapshot as Record<string, unknown>,
           },
           environment: { id: env.id, name: env.name },
           user: user ? { id: user.id, email: user.email, name: user.name } : { id: 'system', email: 'system', name: 'System' },
           settings: {},
-          platform: createPlatformDataApi(this.db, deployment.customerId),
+          platform: createPlatformDataApi(this.db, deployment.customerId, component.id, deployment.environmentId, component.hostname),
           permissions,
           component: {
             id: component.id,
@@ -304,30 +386,23 @@ export class DriftDetector {
           },
         }
 
+        ctx.canvas = await resolveReferences(this.db, deployment.customerId, deployment.environmentId, ctx.canvas)
+        ctx.deployedConfig = { ...ctx.deployedConfig, items: ctx.canvas.items, sections: ctx.canvas.sections }
         const result = await handlers.driftDetect(ctx)
 
-        if (result.hasDrift) {
-          await this.recordDrift(deployment, component, result.diffs)
-        } else {
-          // Resolve any existing drift records for this component
-          await this.db.driftRecord.updateMany({
-            where: {
-              appId: deployment.appId,
-              configTypeId: deployment.canvas.entityType,
-              environmentId: deployment.environmentId,
-              customerId: deployment.customerId,
-              componentId: component.id,
-              isResolved: false,
-            },
-            data: { isResolved: true, resolvedAt: new Date(), resolvedAction: 'drift_cleared' },
-          })
-        }
+        const diffs = result.diffs.filter(diff => !isCheckFailure(diff))
+        const checked = result.checked !== false && diffs.length === result.diffs.length &&
+          result.hasDrift === (result.diffs.length > 0)
+        if (!checked) errors.push(component.hostname)
+        await saveObservation(diffs, checked)
       } catch (err) {
+        errors.push(component.hostname)
         // Log but don't fail the entire run — use dynamic import to avoid circular deps
         const { loggerService } = await import('../../module/logger/logger.service')
         loggerService.error(`Drift detection failed for component ${component.hostname}:`, err)
       }
     }
+    if (errors.length) throw new Error('Could not verify drift on ' + errors.length + ' target(s). Check connectivity, permissions and any configured drift exports.')
   }
 
   /**
@@ -350,6 +425,7 @@ export class DriftDetector {
       where: {
         appId: deployment.appId,
         configTypeId: deployment.canvas.entityType,
+        canvasId: deployment.canvasId,
         environmentId: deployment.environmentId,
         customerId: deployment.customerId,
         componentId: component.id,
@@ -369,6 +445,7 @@ export class DriftDetector {
         data: {
           appId: deployment.appId,
           configTypeId: deployment.canvas.entityType,
+          canvasId: deployment.canvasId,
           environmentId: deployment.environmentId,
           customerId: deployment.customerId,
           componentId: component.id,

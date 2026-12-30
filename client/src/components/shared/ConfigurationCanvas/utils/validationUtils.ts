@@ -11,26 +11,39 @@ import {
 } from '../types';
 import { isFieldVisible, fieldValueMap } from './visibility';
 
+export const isRequiredValueMissing = ({ value, validation, required }: ConfigField): boolean =>
+  Boolean(required || validation?.required) &&
+  (value === undefined || value === null || (typeof value === 'string' && !value.trim()) ||
+    (Array.isArray(value) && (value.length === 0 || value.every(item => typeof item === 'string' && !item.trim()))));
+
 /**
  * Validate a single field against its validation rules
  * @returns Error message or null if valid
  */
 export const validateField = (field: ConfigField): string | null => {
-  const { value, validation, required, label } = field;
+  const { value, validation, label } = field;
 
-  // Check required
-  if (required || validation?.required) {
-    if (value === undefined || value === null || value === '') {
-      return `${label} is required`;
-    }
-    if (Array.isArray(value) && value.length === 0) {
-      return `${label} is required`;
-    }
-  }
+  if (isRequiredValueMissing(field)) return `${label} is required`;
 
   // Skip other validations if value is empty and not required
   if (value === undefined || value === null || value === '') {
     return null;
+  }
+
+  if (field.type === 'number') {
+    if ((typeof value !== 'number' && typeof value !== 'string') ||
+        (typeof value === 'string' && !value.trim()) || !Number.isFinite(Number(value))) {
+      return `${label} must be a finite number`;
+    }
+    if (typeof value === 'string') return validateField({ ...field, value: Number(value) });
+  }
+
+  if ((field.type === 'select' || field.type === 'multiselect') && field.options?.length && !field.optionsSource) {
+    const allowed = new Set(field.options.map(option => String(option.value)));
+    const selections = Array.isArray(value) ? value : [value];
+    if (selections.some(selected => !allowed.has(String(selected)))) {
+      return `${label} contains an unavailable option. Choose again.`;
+    }
   }
 
   // String validations

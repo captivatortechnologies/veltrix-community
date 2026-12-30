@@ -67,7 +67,9 @@ const Breadcrumbs: React.FC = () => {
     pathAcc += `/${segment}`;
     let label: string;
 
-    if (segments[0] === 'apps' && index === 1) {
+    if (pathAcc === '/pipeline/environments') {
+      label = 'Deployment matrix';
+    } else if (segments[0] === 'apps' && index === 1) {
       const app = enabledApps.find((candidate) => candidate.appId === segment);
       label = app?.name ?? STATIC_LABELS[segment] ?? humanize(segment);
     } else if (segments[0] === 'apps' && index > 1) {

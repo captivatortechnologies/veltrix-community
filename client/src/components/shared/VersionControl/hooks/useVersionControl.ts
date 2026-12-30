@@ -16,6 +16,8 @@ interface UseVersionControlOptions {
   entityType: string;
   entityId?: string;
   enabled?: boolean;
+  showTimeline?: boolean;
+  showApprovals?: boolean;
   refetchInterval?: number;
 }
 
@@ -23,6 +25,8 @@ export function useVersionControl({
   entityType,
   entityId,
   enabled = true,
+  showTimeline = true,
+  showApprovals = true,
   refetchInterval,
 }: UseVersionControlOptions): UseVersionControlReturn {
   const queryClient = useQueryClient();
@@ -57,7 +61,7 @@ export function useVersionControl({
   } = useQuery({
     queryKey: historyQueryKey,
     queryFn: () => versionControlApi.getHistory(mergedFilters, pagination),
-    enabled,
+    enabled: enabled && showTimeline,
     refetchInterval,
   });
 
@@ -70,7 +74,7 @@ export function useVersionControl({
   } = useQuery({
     queryKey: approvalsQueryKey,
     queryFn: () => versionControlApi.getPendingApprovals(entityType || undefined, entityId),
-    enabled,
+    enabled: enabled && showApprovals,
     refetchInterval,
   });
 
@@ -101,7 +105,7 @@ export function useVersionControl({
 
   // Combined loading and error states
   const isLoading = isLoadingHistory || isLoadingApprovals;
-  const error = historyError || approvalsError;
+  const error = (showTimeline && historyError) || (showApprovals && approvalsError) || null;
 
   // Handlers
   const approve = useCallback(async (id: string) => {
@@ -117,15 +121,17 @@ export function useVersionControl({
   }, [revertMutation]);
 
   const refetch = useCallback(() => {
-    refetchHistory();
-    refetchApprovals();
-  }, [refetchHistory, refetchApprovals]);
+    if (showTimeline) void refetchHistory();
+    if (showApprovals) void refetchApprovals();
+  }, [refetchHistory, refetchApprovals, showTimeline, showApprovals]);
 
   return {
     history: historyData?.data || [],
     pendingApprovals: approvalsData || [],
     isLoading,
     error: error as Error | null,
+    historyError,
+    approvalsError,
     filters,
     setFilters,
     pagination,

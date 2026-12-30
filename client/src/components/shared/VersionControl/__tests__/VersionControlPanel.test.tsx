@@ -5,6 +5,8 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { render, screen, fireEvent } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { VersionTimeline } from '../components/VersionTimeline';
+import type { VersionEntry } from '../types';
 import { VersionControlPanel } from '../components/VersionControlPanel';
 
 // Mock the useVersionControl hook
@@ -46,6 +48,27 @@ const renderWithProviders = (ui: React.ReactElement) => {
 describe('VersionControlPanel', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+  });
+
+  it('only offers comparison when two content edits are visible', () => {
+    const edit: VersionEntry = {
+      id: 'edit', action: 'UPDATED', entityId: 'cfg', entityType: 'CONFIGURATION_CANVAS',
+      timestamp: '2026-12-28T00:00:00Z', customerId: 'test', details: {},
+      user: { id: 'user', name: 'Sam', email: 'sam@example.test' },
+    };
+    const approval: VersionEntry = { ...edit, id: 'approval', action: 'APPROVED' };
+    const { rerender } = render(<VersionTimeline entries={[edit, approval]} onCompare={vi.fn()} />);
+    expect(screen.queryByRole('button', { name: 'Compare' })).not.toBeInTheDocument();
+    rerender(<VersionTimeline entries={[edit, approval, { ...edit, id: 'edit2' }]} onCompare={vi.fn()} />);
+    expect(screen.getByRole('button', { name: 'Compare' })).toBeEnabled();
+  });
+
+  it('keeps search available behind a compact toggle in a review', () => {
+    renderWithProviders(<VersionControlPanel entityType="INDEX" showApprovals={false} compactFilters />);
+    const toggle = screen.getByRole('button', { name: 'Search and filter' });
+    expect(toggle).toHaveAttribute('aria-expanded', 'false');
+    fireEvent.click(toggle);
+    expect(screen.getByRole('textbox', { name: 'Search version history' })).toBeVisible();
   });
 
   describe('Rendering', () => {
@@ -204,7 +227,7 @@ describe('VersionControlPanel', () => {
       // The VersionTimeline shows "No history yet" for empty state
       // Use getAllByText as the filter dropdown might also show this
       const emptyStateMessages = screen.getAllByText('No history yet');
-      expect(emptyStateMessages.length).toBeGreaterThan(0);
+      expect(emptyStateMessages).toHaveLength(1);
     });
 
     it('should show empty state when no pending approvals', () => {

@@ -5,6 +5,7 @@ import type { Deployment } from '../api/pipelineApi'
 
 interface DeploymentProgressProps {
   deployment: Deployment
+  children?: React.ReactNode
   onPause?: () => void
   onResume?: () => void
   onRollback?: () => void
@@ -12,6 +13,7 @@ interface DeploymentProgressProps {
 
 const DeploymentProgress: React.FC<DeploymentProgressProps> = ({
   deployment,
+  children,
   onPause,
   onResume,
   onRollback,
@@ -28,16 +30,16 @@ const DeploymentProgress: React.FC<DeploymentProgressProps> = ({
   }[deployment.strategy]
 
   return (
-    <div className="bg-white dark:bg-gray-800 rounded-lg border border-gray-200 dark:border-gray-700 p-4">
+    <div className="bg-surface-raised rounded-lg border border-border p-4">
       {/* Header */}
-      <div className="flex items-center justify-between mb-3">
-        <div className="flex items-center gap-3">
+      <div className="flex flex-wrap items-center justify-between gap-2 mb-3 [overflow-wrap:anywhere]">
+        <div className="flex flex-wrap items-center gap-3">
           <DeploymentStatusBadge status={deployment.status} />
-          <span className="text-sm text-gray-500 dark:text-gray-400">
+          <span className="text-sm text-content-secondary">
             {strategyLabel}
           </span>
           {deployment.environment && (
-            <span className="text-xs px-2 py-0.5 rounded bg-gray-100 dark:bg-gray-700 text-gray-600 dark:text-gray-300">
+            <span className="text-xs px-2 py-0.5 rounded bg-surface-hover text-content-secondary">
               {deployment.environment.name}
             </span>
           )}
@@ -46,7 +48,7 @@ const DeploymentProgress: React.FC<DeploymentProgressProps> = ({
           {isActive && onPause && (
             <button
               onClick={onPause}
-              className="text-xs px-2 py-1 rounded text-amber-600 dark:text-amber-400 hover:bg-amber-50 dark:hover:bg-amber-900/20"
+              className="text-xs px-2 py-1 rounded text-amber-700 dark:text-amber-400 hover:bg-warning-subtle"
             >
               Pause
             </button>
@@ -54,7 +56,7 @@ const DeploymentProgress: React.FC<DeploymentProgressProps> = ({
           {isPaused && onResume && (
             <button
               onClick={onResume}
-              className="text-xs px-2 py-1 rounded text-amber-700 dark:text-amber-400 hover:bg-amber-50 dark:hover:bg-amber-900/20"
+              className="text-xs px-2 py-1 rounded text-primary hover:bg-primary-subtle"
             >
               Resume
             </button>
@@ -62,7 +64,7 @@ const DeploymentProgress: React.FC<DeploymentProgressProps> = ({
           {isComplete && deployment.status === 'SUCCEEDED' && onRollback && (
             <button
               onClick={onRollback}
-              className="text-xs px-2 py-1 rounded text-amber-700 dark:text-amber-400 hover:bg-amber-50 dark:hover:bg-amber-900/20 flex items-center gap-1"
+              className="text-xs px-2 py-1 rounded text-amber-700 dark:text-amber-400 hover:bg-warning-subtle flex items-center gap-1"
             >
               <RotateCcw className="w-3 h-3" />
               Rollback
@@ -71,14 +73,16 @@ const DeploymentProgress: React.FC<DeploymentProgressProps> = ({
         </div>
       </div>
 
+      {children}
+
       {/* Metrics row */}
-      <div className="grid grid-cols-3 gap-4 mb-3">
+      <div className="grid grid-cols-2 sm:grid-cols-3 gap-4 mt-3 empty:hidden">
         {deployment.canaryPercent !== null && deployment.canaryPercent !== undefined && (
           <div className="flex items-center gap-2">
-            <Server className="w-4 h-4 text-gray-400" />
+            <Server className="w-4 h-4 text-content-secondary" />
             <div>
-              <p className="text-xs text-gray-500 dark:text-gray-400">Canary</p>
-              <p className="text-sm font-medium text-gray-900 dark:text-white">
+              <p className="text-xs text-content-secondary">Canary</p>
+              <p className="text-sm font-medium text-content-primary">
                 {deployment.canaryPercent}%
               </p>
             </div>
@@ -88,14 +92,14 @@ const DeploymentProgress: React.FC<DeploymentProgressProps> = ({
           <div className="flex items-center gap-2">
             <HeartPulse className={`w-4 h-4 ${
               deployment.healthScore >= 80
-                ? 'text-green-500'
+                ? 'text-success'
                 : deployment.healthScore >= 50
-                  ? 'text-yellow-500'
-                  : 'text-red-500'
+                  ? 'text-amber-700 dark:text-amber-400'
+                  : 'text-danger'
             }`} />
             <div>
-              <p className="text-xs text-gray-500 dark:text-gray-400">Health</p>
-              <p className="text-sm font-medium text-gray-900 dark:text-white">
+              <p className="text-xs text-content-secondary">Health</p>
+              <p className="text-sm font-medium text-content-primary">
                 {deployment.healthScore}%
               </p>
             </div>
@@ -104,11 +108,11 @@ const DeploymentProgress: React.FC<DeploymentProgressProps> = ({
         {deployment.errorRate !== null && deployment.errorRate !== undefined && (
           <div className="flex items-center gap-2">
             <AlertTriangle className={`w-4 h-4 ${
-              deployment.errorRate > 5 ? 'text-red-500' : 'text-gray-400'
+              deployment.errorRate > 5 ? 'text-danger' : 'text-content-secondary'
             }`} />
             <div>
-              <p className="text-xs text-gray-500 dark:text-gray-400">Error Rate</p>
-              <p className="text-sm font-medium text-gray-900 dark:text-white">
+              <p className="text-xs text-content-secondary">Error Rate</p>
+              <p className="text-sm font-medium text-content-primary">
                 {deployment.errorRate.toFixed(1)}%
               </p>
             </div>
@@ -119,10 +123,10 @@ const DeploymentProgress: React.FC<DeploymentProgressProps> = ({
       {/* Progress bar for canary */}
       {deployment.strategy === 'CANARY' && deployment.canaryPercent !== null && deployment.canaryPercent !== undefined && (
         <div className="mb-3">
-          <div className="w-full bg-gray-200 dark:bg-gray-700 rounded-full h-2">
+          <div className="w-full bg-surface-sunken rounded-full h-2">
             <div
               className={`h-2 rounded-full transition-all duration-500 ${
-                deployment.status === 'FAILED' ? 'bg-red-500' : 'bg-emerald-500'
+                deployment.status === 'FAILED' ? 'bg-danger' : 'bg-success'
               }`}
               style={{ width: `${deployment.canaryPercent}%` }}
             />
@@ -132,27 +136,27 @@ const DeploymentProgress: React.FC<DeploymentProgressProps> = ({
 
       {/* Deployment logs */}
       {deployment.logs && deployment.logs.length > 0 && (
-        <div className="mt-3 pt-3 border-t border-gray-100 dark:border-gray-700">
-          <p className="text-xs font-medium text-gray-500 dark:text-gray-400 mb-2">
+        <div className="mt-3 pt-3 border-t border-border">
+          <p className="text-xs font-medium text-content-secondary mb-2">
             Recent logs
           </p>
-          <div className="space-y-1 max-h-32 overflow-y-auto">
-            {deployment.logs.slice(0, 10).map((log) => (
+          <div role="region" aria-label="Recent logs" tabIndex={0} className="space-y-1.5 max-h-40 overflow-y-auto rounded-lg bg-surface-sunken p-3">
+            {deployment.logs.map((log) => (
               <div
                 key={log.id}
-                className="flex items-start gap-2 text-xs"
+                className="flex flex-col sm:flex-row sm:items-start gap-1 sm:gap-2 text-xs [overflow-wrap:anywhere]"
               >
-                <span className="text-gray-400 dark:text-gray-500 shrink-0">
+                <span className="text-content-secondary shrink-0">
                   {new Date(log.timestamp).toLocaleTimeString()}
                 </span>
                 <span className={
                   log.level === 'error'
-                    ? 'text-red-600 dark:text-red-400'
+                    ? 'text-danger'
                     : log.level === 'warn'
-                      ? 'text-yellow-600 dark:text-yellow-400'
-                      : 'text-gray-600 dark:text-gray-300'
+                      ? 'text-amber-700 dark:text-amber-400'
+                      : 'text-content-secondary'
                 }>
-                  {log.message}
+                  <span className="sr-only">{log.level} </span>{log.message}
                 </span>
               </div>
             ))}
@@ -161,11 +165,11 @@ const DeploymentProgress: React.FC<DeploymentProgressProps> = ({
       )}
 
       {/* Footer: triggered by + timing */}
-      <div className="mt-3 pt-2 border-t border-gray-100 dark:border-gray-700 flex items-center justify-between text-xs text-gray-400 dark:text-gray-500">
+      <div className="mt-3 pt-2 border-t border-border flex flex-wrap items-center justify-between gap-2 [overflow-wrap:anywhere] text-xs text-content-secondary">
         {deployment.triggeredBy && (
           <span>by {deployment.triggeredBy.name || deployment.triggeredBy.email}</span>
         )}
-        <span>{new Date(deployment.createdAt).toLocaleString()}</span>
+        <span>{new Date(deployment.startedAt ?? deployment.createdAt).toLocaleString()}</span>
       </div>
     </div>
   )

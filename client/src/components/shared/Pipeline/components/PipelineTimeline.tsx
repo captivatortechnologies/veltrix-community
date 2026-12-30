@@ -54,12 +54,11 @@ const STATUS_STAGE_MAP: Record<ConfigCanvasStatus, number> = {
   ARCHIVED: 4,
 }
 
-const ERROR_STATUSES: ConfigCanvasStatus[] = [
-  'VALIDATION_FAILED',
-  'DEPLOYMENT_FAILED',
-  // Changes requested blocks the approval stage until the author resubmits.
-  'CHANGES_REQUESTED',
-]
+const ERROR_LABELS: Partial<Record<ConfigCanvasStatus, string>> = {
+  VALIDATION_FAILED: 'Validation failed',
+  DEPLOYMENT_FAILED: 'Deployment failed',
+  CHANGES_REQUESTED: 'Changes requested',
+}
 const ACTIVE_STATUSES: ConfigCanvasStatus[] = ['VALIDATION_PENDING', 'DEPLOYING', 'DEPLOYMENT_QUEUED']
 
 const PipelineTimeline: React.FC<PipelineTimelineProps> = ({
@@ -67,7 +66,7 @@ const PipelineTimeline: React.FC<PipelineTimelineProps> = ({
   compact = false,
 }) => {
   const currentStageIndex = STATUS_STAGE_MAP[currentStatus]
-  const isError = ERROR_STATUSES.includes(currentStatus)
+  const errorLabel = ERROR_LABELS[currentStatus]
   const isActive = ACTIVE_STATUSES.includes(currentStatus)
   // APPROVED completes the Approve stage (green ✓) without advancing into Deploy,
   // so no stage shows as in-progress until a deployment actually starts.
@@ -79,7 +78,7 @@ const PipelineTimeline: React.FC<PipelineTimelineProps> = ({
         const isCompleted =
           index < currentStageIndex || (approveStageComplete && index === currentStageIndex)
         const isCurrent = index === currentStageIndex && !approveStageComplete
-        const isErrorStage = isCurrent && isError
+        const isErrorStage = isCurrent && errorLabel !== undefined
         const isActiveStage = isCurrent && isActive
 
         const Icon = isErrorStage
@@ -116,7 +115,7 @@ const PipelineTimeline: React.FC<PipelineTimelineProps> = ({
 
         return (
           <React.Fragment key={stage.key}>
-            <div className="flex flex-col items-center">
+            <div aria-current={isCurrent ? 'step' : undefined} className="flex flex-col items-center">
               <div
                 className={`flex items-center justify-center rounded-full ${circleColor} ${
                   compact ? 'w-6 h-6' : 'w-8 h-8'
@@ -125,9 +124,9 @@ const PipelineTimeline: React.FC<PipelineTimelineProps> = ({
                 <Icon className={`${compact ? 'w-3 h-3' : 'w-4 h-4'} ${iconColor}`} />
               </div>
               {!compact && (
-                <span className={`mt-1.5 text-xs font-medium ${labelColor} whitespace-nowrap`}>
+                <span className={`mt-1.5 text-xs font-medium ${labelColor} text-center`}>
                   {isErrorStage
-                    ? currentStatus === 'VALIDATION_FAILED' ? 'Failed' : 'Failed'
+                    ? errorLabel
                     : isCurrent && currentStatus === 'DEPLOYMENT_PAUSED'
                       ? 'Paused'
                       : isCurrent && currentStatus === 'ROLLED_BACK'

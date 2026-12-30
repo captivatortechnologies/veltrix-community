@@ -1,3 +1,4 @@
+import { Copilot } from '@/features/copilot/Copilot'
 /**
  * VersionDetailModal Component
  * Shows full details of a version entry with diff view and actions.
@@ -136,7 +137,7 @@ function VersionDetailModalComponent({
       />
 
       {/* Modal */}
-      <div className="flex min-h-full items-center justify-center p-4">
+      <div className="version-dialog-layout flex min-h-full items-center justify-center p-4">
         <div className="relative w-full max-w-4xl bg-white dark:bg-gray-900 rounded-xl shadow-2xl transform transition-all">
           {/* Header */}
           <div className="flex items-start justify-between px-6 py-4 border-b border-gray-200 dark:border-gray-700">
@@ -176,6 +177,7 @@ function VersionDetailModalComponent({
               </div>
             </div>
 
+            {entry.entityType === 'CONFIGURATION_CANVAS' && <Copilot id={entry.entityId} title={entry.entityName || 'Configuration'} entryId={entry.id} />}
             <button
               onClick={handleClose}
               disabled={isSubmitting}

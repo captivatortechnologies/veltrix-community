@@ -27,6 +27,7 @@ const SandboxesCard: React.FC = () => {
   const { isEnabled, loading: flagsLoading } = useFeatureFlags()
   const sandboxFeatureEnabled = isEnabled('platform.sandbox')
 
+  const [attempt, setAttempt] = useState(0)
   useEffect(() => {
     if (flagsLoading) return
     if (!sandboxFeatureEnabled) {
@@ -50,7 +51,7 @@ const SandboxesCard: React.FC = () => {
     return () => {
       cancelled = true
     }
-  }, [flagsLoading, sandboxFeatureEnabled])
+  }, [flagsLoading, sandboxFeatureEnabled, attempt])
 
   const statusCounts = sandboxes.reduce<Partial<Record<SandboxStatus, number>>>((acc, s) => {
     acc[s.status] = (acc[s.status] ?? 0) + 1
@@ -58,9 +59,9 @@ const SandboxesCard: React.FC = () => {
   }, {})
 
   return (
-    <div className="bg-surface-raised rounded-lg shadow-md p-6 flex flex-col">
+    <div className="bg-surface-raised rounded-xl border border-border shadow-sm p-4 sm:p-5 flex flex-col">
       <div className="flex items-center justify-between mb-4">
-        <h3 className="text-lg font-medium text-content-secondary">Sandboxes</h3>
+        <h2 className="text-lg font-semibold text-content-primary">Sandboxes</h2>
         <FlaskConical size={24} className="text-content-tertiary" aria-hidden="true" />
       </div>
 
@@ -78,7 +79,8 @@ const SandboxesCard: React.FC = () => {
       ) : error ? (
         <div className="flex items-start gap-2 text-danger text-sm">
           <AlertCircle size={16} className="mt-0.5 flex-shrink-0" aria-hidden="true" />
-          <span>{error}</span>
+          <span className="min-w-0 flex-1 [overflow-wrap:anywhere]">{error}</span>
+            <button className="font-medium underline" onClick={() => setAttempt(value => value + 1)}>Retry</button>
         </div>
       ) : sandboxes.length === 0 ? (
         <div className="flex-1 flex flex-col justify-center text-center py-2">

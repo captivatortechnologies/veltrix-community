@@ -13,7 +13,7 @@ export { default as ValidationResults } from './components/ValidationResults'
 export { DRIFT_SEVERITY_CONFIG } from './components/severityConfig'
 
 // API
-export { pipelineApi } from './api/pipelineApi'
+export { pipelineApi, PIPELINE_SUMMARY_QUERY_KEY } from './api/pipelineApi'
 
 // Types
 export type {

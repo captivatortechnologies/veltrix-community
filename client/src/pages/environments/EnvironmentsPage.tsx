@@ -6,7 +6,8 @@ import { Select } from '@/components/shared/Select'
 import { Checkbox } from '@/components/shared/Checkbox'
 import { Badge } from '@/components/shared/Badge'
 import { FormDialog } from '@/components/shared/FormDialog'
-import { DataTable, type DataTableColumn } from '@/components/shared/DataTable'
+import { DirectorySearch } from '@/components/ui/DirectorySearch'
+import { usePermissions } from '@/hooks/usePermissions'
 import { useToast } from '@/components/shared/Toast'
 import { useConfirmDialog } from '@/components/shared/ConfirmationDialog'
 import {
@@ -26,12 +27,13 @@ const STRATEGY_OPTIONS: { value: DeploymentStrategy; label: string }[] = [
 ]
 
 function ownerLabel(owner: OwnerOption | EnvironmentRecord['owner']): string {
-  if (!owner) return '—'
+  if (!owner) return 'Unassigned'
   return owner.name || owner.email
 }
 
 const PolicySummary: React.FC<{ policy: EnvironmentPolicy | null }> = ({ policy }) => {
-  if (!policy || !policy.requireApproval) {
+  if (!policy) return <span className="text-sm text-content-secondary">No custom policy</span>
+  if (!policy.requireApproval) {
     return <Badge variant="success">Auto-deploy</Badge>
   }
   return (
@@ -394,6 +396,9 @@ const EnvironmentsPage: React.FC = () => {
   const toast = useToast()
   const { confirm } = useConfirmDialog()
 
+  const { hasPermission } = usePermissions()
+  const canWrite = hasPermission('configuration-canvas', 'write')
+  const [search, setSearch] = useState('')
   const [environments, setEnvironments] = useState<EnvironmentRecord[]>([])
   const [owners, setOwners] = useState<OwnerOption[]>([])
   const [loading, setLoading] = useState(true)
@@ -428,8 +433,8 @@ const EnvironmentsPage: React.FC = () => {
 
   useEffect(() => {
     loadEnvironments()
-    loadOwners()
-  }, [loadEnvironments, loadOwners])
+    if (canWrite) loadOwners()
+  }, [loadEnvironments, loadOwners, canWrite])
 
   const handleDelete = useCallback(
     async (env: EnvironmentRecord) => {
@@ -451,48 +456,16 @@ const EnvironmentsPage: React.FC = () => {
     [confirm, toast, loadEnvironments],
   )
 
-  const columns: DataTableColumn<EnvironmentRecord>[] = useMemo(
-    () => [
-      {
-        key: 'name',
-        header: 'Environment',
-        render: (env) => (
-          <span className="font-medium text-content-primary">{env.name}</span>
-        ),
-      },
-      {
-        key: 'owner',
-        header: 'Owner',
-        render: (env) => (
-          <span className="text-content-secondary">{ownerLabel(env.owner)}</span>
-        ),
-      },
-      {
-        key: 'policy',
-        header: 'Controls',
-        render: (env) => (
-          <div className="flex items-center gap-2">
-            <PolicySummary policy={env.policy} />
-            <span className="text-xs text-content-tertiary">{env.policy?.deploymentStrategy}</span>
-          </div>
-        ),
-      },
-      {
-        key: 'deploymentCount',
-        header: 'Deployments',
-        align: 'right',
-        render: (env) => (
-          <span className="tabular-nums text-content-secondary">{env.deploymentCount}</span>
-        ),
-      },
-    ],
-    [],
+  const query = search.trim().toLowerCase()
+  const filtered = environments.filter(env =>
+    [env.name, ownerLabel(env.owner), env.owner?.email, env.policy?.deploymentStrategy?.replace(/_/g, ' '),
+      env.policy?.requireApproval ? 'approval required' : env.policy ? 'auto-deploy' : 'no custom policy']
+      .join(' ').toLowerCase().includes(query),
   )
 
   return (
-    <div className="space-y-6">
-      {/* Header */}
-      <div className="flex items-center justify-between">
+    <div className="mx-auto max-w-7xl space-y-6">
+      <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex items-center gap-3">
           <Layers className="h-7 w-7 text-primary" aria-hidden="true" />
           <div>
@@ -502,72 +475,66 @@ const EnvironmentsPage: React.FC = () => {
             </p>
           </div>
         </div>
-        <div className="flex items-center gap-2">
-          <Button variant="ghost" onClick={loadEnvironments} leftIcon={<RefreshCw className="h-4 w-4" />}>
+        <div className="flex flex-wrap items-center gap-2">
+          <Button variant="ghost" onClick={loadEnvironments} disabled={loading} leftIcon={<RefreshCw className="h-4 w-4" />}>
             Refresh
           </Button>
-          <Button variant="primary" onClick={() => setCreateOpen(true)} leftIcon={<Plus className="h-4 w-4" />}>
+          {canWrite && (<Button variant="primary" onClick={() => setCreateOpen(true)} leftIcon={<Plus className="h-4 w-4" />}>
             New environment
-          </Button>
+          </Button>)}
         </div>
       </div>
 
-      {error && (
-        <div
-          role="alert"
-          className="rounded-lg border border-danger/30 bg-danger-subtle px-4 py-3 text-sm text-danger-subtle-foreground"
-        >
-          {error}
+      {loading ? (
+        <p role="status" className="py-8 text-center text-content-secondary">Loading environments…</p>
+      ) : error ? (
+        <div role="alert" className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-danger/30 bg-danger-subtle p-4 text-sm text-danger-subtle-foreground">
+          <span className="[overflow-wrap:anywhere]">{error}</span>
+          <Button size="sm" variant="secondary" onClick={loadEnvironments}>Retry</Button>
         </div>
+      ) : environments.length === 0 ? (
+        <div className="rounded-xl border border-border bg-surface-raised p-8 text-center">
+          <h2 className="font-semibold">No environments yet</h2>
+          <p className="mt-1 text-sm text-content-secondary">{canWrite ? 'Create your first environment to start deploying.' : 'Environments will appear here when they are created.'}</p>
+        </div>
+      ) : (
+        <>
+          <DirectorySearch label="Search environments" placeholder="Search by name, owner or strategy"
+            value={search} onChange={setSearch} result={`${filtered.length} of ${environments.length} environment${environments.length === 1 ? '' : 's'}`} />
+          {filtered.length === 0 ? (
+            <p className="rounded-xl border border-border bg-surface-raised p-6 text-center text-sm text-content-secondary">No matching environments. Try another name, owner or strategy.</p>
+          ) : (
+            <ul className="divide-y divide-border rounded-xl border border-border bg-surface-raised shadow-sm">
+              {filtered.map(env => (
+                <li key={env.id} className="grid min-w-0 items-center gap-4 p-4 text-sm sm:grid-cols-2 xl:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_auto_auto] xl:gap-6 xl:p-5">
+                  <div className="min-w-0 [overflow-wrap:anywhere]">
+                    <h2 className="text-base font-semibold text-content-primary">{env.name}</h2>
+                    <p className="mt-1 text-content-secondary"><span className="sr-only">Owner </span>{ownerLabel(env.owner)}</p>
+                  </div>
+                  <div className="space-y-1">
+                    <PolicySummary policy={env.policy} />
+                    {env.policy && <p className="text-xs text-content-secondary">{STRATEGY_OPTIONS.find(option => option.value === env.policy?.deploymentStrategy)?.label}</p>}
+                  </div>
+                  <dl className="flex flex-wrap gap-6">
+                    <div><dt className="text-xs text-content-secondary">Configurations</dt><dd className="mt-1 font-semibold tabular-nums">{env.canvasCount}</dd></div>
+                    <div><dt className="text-xs text-content-secondary">Deployments</dt><dd className="mt-1 font-semibold tabular-nums">{env.deploymentCount}</dd></div>
+                  </dl>
+                  {canWrite && (
+                    <div className="flex flex-wrap items-center gap-1 sm:justify-end">
+                      <Button variant="secondary" size="sm" className="min-h-10" onClick={() => setControlsTarget(env)}
+                        leftIcon={<SlidersHorizontal size={15} />} aria-label={`Controls for ${env.name}`}>Controls</Button>
+                      <Button variant="ghost" size="sm" className="min-h-10" onClick={() => setEditTarget(env)}
+                        leftIcon={<Pencil size={15} />} aria-label={`Edit ${env.name}`}>Edit</Button>
+                      <Button variant="ghost" size="sm" className="min-h-10 min-w-10" onClick={() => handleDelete(env)}
+                        title="Delete environment" aria-label={`Delete ${env.name}`}><Trash2 size={16} className="text-danger" /></Button>
+                    </div>
+                  )}
+                </li>
+              ))}
+            </ul>
+          )}
+        </>
       )}
-
-      <DataTable
-        columns={columns}
-        data={environments}
-        rowKey={(env) => env.id}
-        isLoading={loading}
-        emptyState={{
-          icon: <Layers className="h-8 w-8 text-content-tertiary" aria-hidden="true" />,
-          title: 'No environments yet',
-          description: 'Create your first environment to start deploying across your pipeline.',
-          action: (
-            <Button variant="primary" size="sm" onClick={() => setCreateOpen(true)}>
-              New environment
-            </Button>
-          ),
-        }}
-        rowActions={(env) => (
-          <div className="flex items-center justify-end gap-1">
-            <Button
-              variant="ghost"
-              size="sm"
-              onClick={() => setEditTarget(env)}
-              leftIcon={<Pencil className="h-4 w-4" />}
-              aria-label={`Edit ${env.name}`}
-            >
-              Edit
-            </Button>
-            <Button
-              variant="ghost"
-              size="sm"
-              onClick={() => setControlsTarget(env)}
-              leftIcon={<SlidersHorizontal className="h-4 w-4" />}
-              aria-label={`Controls for ${env.name}`}
-            >
-              Controls
-            </Button>
-            <Button
-              variant="ghost"
-              size="sm"
-              onClick={() => handleDelete(env)}
-              leftIcon={<Trash2 className="h-4 w-4" />}
-              aria-label={`Delete ${env.name}`}
-            >
-              Delete
-            </Button>
-          </div>
-        )}
-      />
 
       <EnvironmentFormDialog
         isOpen={createOpen}

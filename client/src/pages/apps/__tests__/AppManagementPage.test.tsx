@@ -323,6 +323,15 @@ describe('AppManagementPage', () => {
   })
 
   describe('Filtering', () => {
+    it('restores catalog filters from a link and clears only filter parameters', async () => {
+      renderComponent('/marketplace?source=directory&q=crowd&status=available')
+      expect(await screen.findByText('CrowdStrike Falcon')).toBeInTheDocument()
+      expect(screen.queryByText('Splunk Enterprise')).toBeNull()
+      await userEvent.click(screen.getByRole('button', { name: 'Clear filters' }))
+      expect(screen.getByTestId('location-search').textContent).toBe('?source=directory')
+      expect(screen.getByText('Splunk Enterprise')).toBeInTheDocument()
+    })
+
     it('filters by search text', async () => {
       const user = userEvent.setup()
       renderComponent()

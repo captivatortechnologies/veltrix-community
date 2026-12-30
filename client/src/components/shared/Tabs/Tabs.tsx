@@ -150,11 +150,11 @@ export const Tabs: React.FC<TabsProps> = ({
                 px-4 py-2 -mb-px
                 font-medium text-sm
                 border-b-2 transition-colors duration-150
-                focus:outline-none focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-offset-2 focus-visible:ring-offset-surface
+                focus:outline-none focus-visible:ring-2 focus-visible:ring-focus focus-visible:ring-offset-2 focus-visible:ring-offset-surface
                 disabled:opacity-50 disabled:cursor-not-allowed
                 ${
                   isSelected
-                    ? 'border-primary text-primary'
+                    ? 'border-current bg-surface-hover font-semibold text-content-primary'
                     : 'border-transparent text-content-secondary hover:text-content-primary'
                 }
               `}

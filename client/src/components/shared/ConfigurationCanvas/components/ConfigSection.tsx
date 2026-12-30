@@ -128,9 +128,11 @@ export const ConfigSectionComponent: React.FC<ConfigSectionProps> = ({
     };
   }, [section.fields]);
 
+  const duplicateKey = Boolean(newFieldKey.trim()) && section.fields.some(field => field.key === newFieldKey.trim());
+
   // Handle adding a new field
   const handleAddField = () => {
-    if (!newFieldKey.trim()) return;
+    if (!newFieldKey.trim() || duplicateKey) return;
 
     const newField: ConfigField = {
       id: generateId(),
@@ -177,19 +179,20 @@ export const ConfigSectionComponent: React.FC<ConfigSectionProps> = ({
       {/* Section Header */}
       <div
         className={`
-          flex items-center justify-between
-          px-4 py-3
+          flex flex-wrap items-center justify-between gap-2
+          px-3 py-3 sm:px-4
           border-b border-gray-200 dark:border-gray-700
           ${collapsed ? 'rounded-lg' : 'rounded-t-lg'}
           bg-gray-50 dark:bg-gray-800/50
         `}
       >
-        <div className="flex items-center gap-3">
+        <div className="flex min-w-0 flex-wrap items-center gap-2 [overflow-wrap:anywhere]">
           {/* Drag handle */}
           {!readOnly && (
             <button
               {...attributes}
               {...listeners}
+              aria-label={`Move ${displayName}`}
               className="cursor-grab active:cursor-grabbing p-1 hover:bg-gray-200 dark:hover:bg-gray-700 rounded"
             >
               <GripVertical className="w-4 h-4 text-gray-400" />
@@ -199,6 +202,8 @@ export const ConfigSectionComponent: React.FC<ConfigSectionProps> = ({
           {/* Collapse toggle */}
           <button
             onClick={onToggleCollapse}
+            aria-expanded={!collapsed}
+            aria-label={`${collapsed ? 'Expand' : 'Collapse'} ${displayName}`}
             className="p-1 hover:bg-gray-200 dark:hover:bg-gray-700 rounded"
           >
             {collapsed ? (
@@ -276,7 +281,7 @@ export const ConfigSectionComponent: React.FC<ConfigSectionProps> = ({
 
       {/* Section Content */}
       {!collapsed && (
-        <div className="p-4">
+        <div className="p-1 sm:p-4">
           {sortedFields.length === 0 ? (
             /* Empty state */
             <div className="text-center py-4 text-sm text-gray-500 dark:text-gray-400">
@@ -303,7 +308,7 @@ export const ConfigSectionComponent: React.FC<ConfigSectionProps> = ({
 
                 {fieldGroups.map((group) => (
                   <div key={group.name} className="pt-3 first:pt-0">
-                    <div className="flex items-center gap-2 mb-2">
+                    <div className="flex flex-wrap items-center gap-2 mb-2">
                       <h4 className="text-xs font-semibold uppercase tracking-wide text-gray-500 dark:text-gray-400">
                         {group.name}
                       </h4>
@@ -319,11 +324,13 @@ export const ConfigSectionComponent: React.FC<ConfigSectionProps> = ({
           {/* Add field form */}
           {showAddField && !readOnly && (
             <div className="mt-4 p-3 bg-gray-50 dark:bg-gray-700/50 rounded-lg border border-gray-200 dark:border-gray-600">
-              <div className="flex gap-3">
+              <div className="flex flex-col gap-3 sm:flex-row [&_input]:min-w-0">
                 <input
                   type="text"
                   placeholder="Key (e.g., maxDataSize)"
                   value={newFieldKey}
+                  aria-label="Field key"
+                  aria-invalid={duplicateKey}
                   onChange={(e) => setNewFieldKey(e.target.value)}
                   className="flex-1 px-3 py-2 text-sm border border-gray-300 dark:border-gray-600 rounded-md bg-white dark:bg-gray-700 text-gray-900 dark:text-white placeholder-gray-400 focus:ring-2 focus:ring-amber-500 focus:border-transparent"
                 />
@@ -331,10 +338,12 @@ export const ConfigSectionComponent: React.FC<ConfigSectionProps> = ({
                   type="text"
                   placeholder="Label (optional)"
                   value={newFieldLabel}
+                  aria-label="Field label"
                   onChange={(e) => setNewFieldLabel(e.target.value)}
                   className="flex-1 px-3 py-2 text-sm border border-gray-300 dark:border-gray-600 rounded-md bg-white dark:bg-gray-700 text-gray-900 dark:text-white placeholder-gray-400 focus:ring-2 focus:ring-amber-500 focus:border-transparent"
                 />
               </div>
+              {duplicateKey && <p role="alert" className="mt-2 text-sm text-danger">This field key is already in use. Choose a different key.</p>}
               <div className="flex justify-end gap-2 mt-3">
                 <button
                   onClick={() => {
@@ -348,7 +357,7 @@ export const ConfigSectionComponent: React.FC<ConfigSectionProps> = ({
                 </button>
                 <button
                   onClick={handleAddField}
-                  disabled={!newFieldKey.trim()}
+                  disabled={!newFieldKey.trim() || duplicateKey}
                   className="px-3 py-1.5 text-sm text-amber-950 bg-amber-500 hover:bg-amber-600 disabled:bg-amber-300 disabled:cursor-not-allowed rounded-md"
                 >
                   Add Field

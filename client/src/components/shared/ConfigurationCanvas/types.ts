@@ -483,6 +483,8 @@ export interface ToolsPaletteProps {
  * Props for the CanvasToolbar component
  */
 export interface CanvasToolbarProps {
+  onCheck?: () => void;
+  readOnly?: boolean;
   /** Main title (e.g., "New Splunk Configuration") */
   title: string;
   /** Editable configuration name */
@@ -520,6 +522,7 @@ export interface ConfigurationCanvasProps {
 
   /** Callback when canvas is saved */
   onSave?: (data: CanvasExportData) => void;
+  onDirtyChange?: (dirty: boolean) => void;
   /** Callback when cancel is clicked */
   onCancel?: () => void;
   /** Callback when sections change */

@@ -1,4 +1,5 @@
 import React, { useEffect, useId, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 
 export type TooltipPlacement = 'top' | 'bottom' | 'left' | 'right';
 
@@ -29,11 +30,8 @@ const placementStyles: Record<TooltipPlacement, string> = {
  * description, linked to the trigger via `aria-describedby` (per the WAI-ARIA tooltip
  * pattern) so assistive tech announces it without relying on hover alone.
  *
- * Deliberately scoped for v1 — no portal, no automatic collision detection/flipping.
- * The tooltip is positioned relative to an inline wrapper around `children`, so it can be
- * clipped by an `overflow: hidden` ancestor (e.g. a scrollable sidebar). If that becomes a
- * real problem for a specific placement, render via `createPortal` at that call site rather
- * than complicating this primitive.
+ * An inactive description stays available to assistive technology. The visible
+ * bubble sits outside clipping cards and scroll containers.
  *
  * @example Icon-only nav item (sidebar)
  * <Tooltip content="Sandboxes" placement="right">
@@ -56,9 +54,41 @@ export const Tooltip: React.FC<TooltipProps> = ({
   const [isVisible, setIsVisible] = useState(false);
   const showTimeoutRef = useRef<ReturnType<typeof setTimeout>>();
   const tooltipId = useId();
+  const anchor = useRef<HTMLSpanElement>(null);
+  const bubble = useRef<HTMLSpanElement>(null);
   const isActive = !disabled && content != null && content !== '';
 
   useEffect(() => () => clearTimeout(showTimeoutRef.current), []);
+
+  React.useLayoutEffect(() => {
+    if (!isVisible || !isActive) return;
+    const position = () => {
+      if (!anchor.current || !bubble.current) return;
+      const rect = anchor.current.getBoundingClientRect();
+      const { width, height } = bubble.current.getBoundingClientRect();
+      const gap = 8;
+      const centerX = rect.left + (rect.width - width) / 2;
+      const centerY = rect.top + (rect.height - height) / 2;
+      const left = rect.left - width - gap;
+      const right = rect.right + gap;
+      const above = rect.top - height - gap;
+      const below = rect.bottom + gap;
+      let x = centerX;
+      let y = centerY;
+      if (placement === 'left' && left >= gap) x = left;
+      else if (placement === 'right' && right + width <= window.innerWidth - gap) x = right;
+      else y = (placement === 'bottom' && below + height <= window.innerHeight - gap) || above < gap ? below : above;
+      bubble.current.style.left = Math.max(gap, Math.min(x, window.innerWidth - width - gap)) + 'px';
+      bubble.current.style.top = Math.max(gap, Math.min(y, window.innerHeight - height - gap)) + 'px';
+    };
+    position();
+    window.addEventListener('resize', position);
+    window.addEventListener('scroll', position, true);
+    return () => {
+      window.removeEventListener('resize', position);
+      window.removeEventListener('scroll', position, true);
+    };
+  }, [isVisible, isActive, placement, content]);
 
   const show = (immediate = false) => {
     if (!isActive) return;
@@ -81,6 +111,7 @@ export const Tooltip: React.FC<TooltipProps> = ({
 
   return (
     <span
+      ref={anchor}
       className={`relative inline-flex ${className}`}
       onMouseEnter={() => show()}
       onMouseLeave={hide}
@@ -94,21 +125,17 @@ export const Tooltip: React.FC<TooltipProps> = ({
           })
         : children}
 
-      {isActive && (
-        <span
-          id={tooltipId}
-          role="tooltip"
-          className={`
-            pointer-events-none absolute z-30 whitespace-nowrap
-            rounded-md bg-tooltip px-2 py-1 text-xs font-medium text-tooltip-foreground
-            shadow-lg transition-opacity duration-150
-            ${isVisible ? 'opacity-100' : 'opacity-0'}
-            ${placementStyles[placement]}
-          `}
-        >
+      {isActive && (isVisible ? createPortal(
+        <span ref={bubble} id={tooltipId} role="tooltip"
+          className="pointer-events-none fixed z-[100] w-max max-w-[min(22rem,calc(100vw-16px))] whitespace-normal rounded-md bg-tooltip px-3 py-2 text-xs font-medium text-tooltip-foreground opacity-100 shadow-lg [overflow-wrap:anywhere]">
+          {content}
+        </span>,
+        document.body,
+      ) : (
+        <span id={tooltipId} role="tooltip" className={`sr-only opacity-0 ${placementStyles[placement]}`}>
           {content}
         </span>
-      )}
+      ))}
     </span>
   );
 };

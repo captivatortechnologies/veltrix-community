@@ -1,3 +1,9 @@
+import { resolveAppCredential } from '../../module/okta-connector/renewal'
+import { PlanConflict, reviewPromotion } from './deployment-plan'
+import { resolveReferences, guardRemoval } from './relationships'
+import { creationRollback, canRemoveCreatedLinks, canRemoveCreatedGroups } from './first-deployment-rollback'
+import { claimRecovery, inspectRecovery, RecoveryConflict, releaseRecovery } from './deployment-recovery'
+import { ACTIVE_DEPLOYMENT_STATUSES } from './deployment-statuses'
 // ========================================================================
 // Pipeline Service - The core orchestrator for Security-as-Code
 //
@@ -71,7 +77,12 @@ export class PipelineService {
     // validator can do LIVE checks (e.g. verify referenced ids exist in the
     // target system). If nothing is registered, validate runs static-only.
     try {
-      const conn = await resolveConnectionForConfigType(canvas.customerId, canvas.toolType, canvas.entityType)
+      const conn = await resolveConnectionForConfigType(
+        canvas.customerId,
+        canvas.toolType,
+        canvas.entityType,
+        { environmentId: environment.id },
+      )
       ctx.component = conn.component
       ctx.credential = conn.credential
     } catch {
@@ -79,6 +90,7 @@ export class PipelineService {
     }
 
     try {
+      ctx.canvas = await resolveReferences(this.db, canvas.customerId, environment.id, snapshot)
       const result = await handlers.validate(ctx)
 
       await this.db.configurationCanvas.update({
@@ -128,9 +140,7 @@ export class PipelineService {
     // Run validation first
     const validationResult = await this.validate(canvasId, userId)
     if (!validationResult.valid) {
-      throw new Error(
-        `Validation failed: ${validationResult.errors.map((e) => e.message).join(', ')}`,
-      )
+      throw new Error(`Validation failed: ${validationResult.errors.map((e) => e.message).join(', ')}`)
     }
 
     // Check environment policy for approval requirements
@@ -254,10 +264,15 @@ export class PipelineService {
     environmentId: string,
     triggeredById: string,
     strategyOverride?: DeploymentStrategy,
+    pin?: { version: number; customerId: string; status: 'APPROVED' | 'DEPLOYED'; recover: boolean },
   ): Promise<string> {
     const canvas = await this.db.configurationCanvas.findUniqueOrThrow({
       where: { id: canvasId },
-      include: { sections: { include: { fields: true } }, tags: true, history: { orderBy: { version: 'desc' }, take: 1 } },
+      include: {
+        sections: { include: { fields: true } },
+        tags: true,
+        history: { orderBy: { version: 'desc' }, take: 1 },
+      },
     })
 
     // APPROVED is the normal gate. DEPLOYED re-deploys the same config, and
@@ -267,7 +282,9 @@ export class PipelineService {
     // re-approval (see configuration-canvas.service.update).
     const DEPLOYABLE_STATUSES = ['APPROVED', 'DEPLOYED', 'DEPLOYMENT_FAILED', 'ROLLED_BACK']
     if (!DEPLOYABLE_STATUSES.includes(canvas.status)) {
-      throw new Error(`Canvas must be approved (or a failed/rolled-back deploy) to deploy. Current: ${canvas.status}`)
+      throw new Error(
+        `Canvas must be approved (or a failed/rolled-back deploy) to deploy. Current: ${canvas.status}`,
+      )
     }
 
     // Check environment promotion requirement
@@ -286,6 +303,7 @@ export class PipelineService {
       }
     }
 
+    await resolveReferences(this.db, canvas.customerId, environmentId, this.buildCanvasSnapshot(canvas))
     const strategy = strategyOverride || policy?.deploymentStrategy || 'ROLLING'
     const latestHistory = canvas.history[0]
 
@@ -300,7 +318,7 @@ export class PipelineService {
     })
 
     // Create deployment record
-    const deployment = await this.db.deployment.create({
+    const record = {
       data: {
         canvasId,
         historyId: latestHistory.id,
@@ -308,20 +326,51 @@ export class PipelineService {
         customerId: canvas.customerId,
         appId: canvas.toolType,
         strategy,
-        status: 'QUEUED',
+        status: 'QUEUED' as const,
         previousDeploymentId: previousDeployment?.id,
         triggeredById,
       },
-    })
+    }
+    const deployment = pin
+      ? await this.db.$transaction(async (tx) => {
+          if (latestHistory.version !== pin.version) throw new PlanConflict('Deployment version changed.')
 
-    // Update canvas status
-    await this.db.configurationCanvas.update({
-      where: { id: canvasId },
-      data: { status: 'DEPLOYMENT_QUEUED' },
-    })
+          const claim = await tx.configurationCanvas.updateMany({
+            where: {
+              id: canvasId,
+              customerId: pin.customerId,
+              status: pin.status,
+              version: pin.version,
+              tags: { some: { tagId: environmentId } },
+              approvals: { some: { status: 'APPROVED', environments: { some: { tagId: environmentId } } } },
+              deployments: {
+                none: {
+                  environmentId,
+                  status: {
+                    in: ['QUEUED', 'IN_PROGRESS', 'HEALTH_CHECKING', 'PAUSED', 'ROLLING_BACK', 'SUCCEEDED'],
+                  },
+                },
+              },
+            },
+            data: { status: 'DEPLOYMENT_QUEUED' },
+          })
+          if (claim.count !== 1)
+            throw new PlanConflict(
+              'Configuration changed or already queued. Review the environment and approval again.',
+            )
+          return tx.deployment.create(record)
+        })
+      : await this.db.deployment.create(record)
+
+    if (!pin)
+      await this.db.configurationCanvas.update({
+        where: { id: canvasId },
+        data: { status: 'DEPLOYMENT_QUEUED' },
+      })
 
     // Enqueue the deployment job
     const jobData: DeployJobData = {
+      ...(pin?.recover ? { planRecovery: true } : {}),
       deploymentId: deployment.id,
       canvasId,
       historyId: latestHistory.id,
@@ -342,34 +391,69 @@ export class PipelineService {
   // ------------------------------------------------------------------
   // ROLLBACK: Revert a deployment to the previous version
   // ------------------------------------------------------------------
-  async rollback(deploymentId: string, userId: string, reason: string): Promise<string> {
+  async rollback(deploymentId: string, userId: string, reason: string, guarded = false): Promise<string> {
     const deployment = await this.db.deployment.findUniqueOrThrow({
       where: { id: deploymentId },
+      include: { canvas: { select: { entityType: true } } },
     })
 
-    if (!deployment.previousDeploymentId) {
+    await guardRemoval(
+      this.db,
+      deployment.customerId,
+      deployment.appId,
+      deployment.canvasId,
+      deployment.environmentId,
+    )
+    if (
+      !deployment.previousDeploymentId &&
+      !canRemoveCreatedGroups(deployment) &&
+      !canRemoveCreatedLinks(deployment) && !creationRollback(deployment)
+    ) {
       throw new Error('No previous deployment to rollback to')
     }
 
     // Create a new deployment record for the rollback
-    const rollbackDeployment = await this.db.deployment.create({
-      data: {
-        canvasId: deployment.canvasId,
-        historyId: deployment.historyId,
-        environmentId: deployment.environmentId,
-        customerId: deployment.customerId,
-        appId: deployment.appId,
-        strategy: 'DIRECT', // Rollbacks are always direct
-        status: 'QUEUED',
-        previousDeploymentId: deploymentId,
-        triggeredById: userId,
-      },
-    })
-
-    // Mark original as rolling back
-    await this.db.deployment.update({
-      where: { id: deploymentId },
-      data: { status: 'ROLLING_BACK', rolledBackById: userId, rolledBackAt: new Date() },
+    const rollbackDeployment = await this.db.$transaction(async (tx) => {
+      if (!deployment.previousDeploymentId || guarded) {
+        // Claim the exact run and reject stale or concurrent first-run removals.
+        const claimed = await tx.deployment.updateMany({
+          where: {
+            id: deployment.id,
+            status: 'SUCCEEDED',
+            previousDeploymentId: deployment.previousDeploymentId,
+            canvas: {
+              status: 'DEPLOYED',
+              deployments: {
+                none: {
+                  environmentId: deployment.environmentId,
+                  id: { not: deployment.id },
+                  startedAt: { gte: deployment.startedAt },
+                },
+              },
+            },
+          },
+          data: { status: 'ROLLING_BACK', rolledBackById: userId, rolledBackAt: new Date() },
+        })
+        if (claimed.count !== 1) throw new Error('Deployment changed. Refresh before rolling back.')
+      } else {
+        await tx.deployment.update({
+          where: { id: deploymentId },
+          data: { status: 'ROLLING_BACK', rolledBackById: userId, rolledBackAt: new Date() },
+        })
+      }
+      return tx.deployment.create({
+        data: {
+          canvasId: deployment.canvasId,
+          historyId: deployment.historyId,
+          environmentId: deployment.environmentId,
+          customerId: deployment.customerId,
+          appId: deployment.appId,
+          strategy: 'DIRECT', // Rollbacks are always direct
+          status: 'QUEUED',
+          previousDeploymentId: deploymentId,
+          triggeredById: userId,
+        },
+      })
     })
 
     const jobData: RollbackJobData = {
@@ -400,35 +484,43 @@ export class PipelineService {
     })
   }
 
-  async resumeDeployment(deploymentId: string, userId: string): Promise<void> {
-    const deployment = await this.db.deployment.findUniqueOrThrow({ where: { id: deploymentId } })
-
-    if (deployment.status !== 'PAUSED') {
-      throw new Error(`Deployment is not paused. Current: ${deployment.status}`)
+  async recoverDeployment(
+    deploymentId: string,
+    customerId: string,
+    userId: string,
+    action: 'retry' | 'resume',
+  ) {
+    const run = await this.db.deployment.findFirst({
+      where: {
+        id: deploymentId,
+        customerId,
+        environment: { customerId },
+        canvas: { customerId },
+        status: action === 'retry' ? 'FAILED' : 'PAUSED',
+      },
+      include: { canvas: { select: { entityType: true } } },
+    })
+    if (!run) throw new RecoveryConflict('This run is no longer available for recovery.')
+    const { canvasId, environmentId, historyId, appId, strategy } = run
+    const { id, recoveryLogId } = await this.db.$transaction((tx) => claimRecovery(tx, run, userId))
+    try {
+      await this.enqueueJob('pipeline-deploy', {
+        deploymentId: id,
+        canvasId,
+        historyId,
+        environmentId,
+        customerId,
+        appId,
+        recoveryLogId,
+        configTypeId: run.canvas.entityType,
+        strategy,
+        triggeredById: userId,
+      } satisfies DeployJobData)
+    } catch (error) {
+      await this.db.$transaction((tx) => releaseRecovery(tx, run, id, recoveryLogId))
+      throw error
     }
-
-    await this.db.deployment.update({
-      where: { id: deploymentId },
-      data: { status: 'IN_PROGRESS' },
-    })
-
-    await this.db.configurationCanvas.update({
-      where: { id: deployment.canvasId },
-      data: { status: 'DEPLOYING' },
-    })
-
-    // Re-enqueue the deployment job to continue
-    await this.enqueueJob('pipeline-deploy', {
-      deploymentId: deployment.id,
-      canvasId: deployment.canvasId,
-      historyId: deployment.historyId,
-      environmentId: deployment.environmentId,
-      customerId: deployment.customerId,
-      appId: deployment.appId,
-      configTypeId: '', // Will be resolved from canvas
-      strategy: deployment.strategy,
-      triggeredById: userId,
-    } satisfies DeployJobData)
+    return id
   }
 
   // ------------------------------------------------------------------
@@ -438,28 +530,23 @@ export class PipelineService {
     deploymentId: string,
     targetEnvironmentId: string,
     userId: string,
+    customerId: string,
   ): Promise<string> {
-    const deployment = await this.db.deployment.findUniqueOrThrow({
-      where: { id: deploymentId },
+    const source = await reviewPromotion(this.db, customerId, deploymentId, targetEnvironmentId,resolveAppCredential)
+    return this.deploy(source.canvasId, targetEnvironmentId, userId, undefined, {
+      version: source.version,
+      status: 'DEPLOYED',
+      customerId,
+      recover: false,
     })
-
-    if (deployment.status !== 'SUCCEEDED') {
-      throw new Error('Can only promote succeeded deployments')
-    }
-
-    return this.deploy(
-      deployment.canvasId,
-      targetEnvironmentId,
-      userId,
-    )
   }
 
   // ------------------------------------------------------------------
   // GET deployment status
   // ------------------------------------------------------------------
-  async getDeploymentStatus(deploymentId: string) {
-    const deployment = await this.db.deployment.findUniqueOrThrow({
-      where: { id: deploymentId },
+  async getDeploymentStatus(deploymentId: string, customerId: string) {
+    const deployment = await this.db.deployment.findUnique({
+      where: { id: deploymentId, customerId },
       include: {
         logs: { orderBy: { timestamp: 'desc' }, take: 50 },
         canvas: { select: { name: true, toolType: true, entityType: true } },
@@ -467,33 +554,37 @@ export class PipelineService {
         triggeredBy: { select: { id: true, name: true, email: true } },
       },
     })
+    if (!deployment) return null
     // Surface the most recent error-log line as a top-level `error` so callers
     // (the deploy poll → failure modal) get the reason WHY, not just "FAILED".
     // Strip the internal "Deployment failed: " prefix the orchestrator adds.
     const errorLog = deployment.logs.find((l) => l.level === 'error')
     const error = errorLog ? errorLog.message.replace(/^Deployment failed:\s*/i, '') : null
-    return { ...deployment, error }
+    const recovery =
+      deployment.status === 'FAILED' || deployment.status === 'PAUSED'
+        ? await inspectRecovery(this.db, deployment)
+        : undefined
+    return { ...deployment, error, recovery }
   }
 
   // ------------------------------------------------------------------
   // GET pipeline overview for a customer
   // ------------------------------------------------------------------
   async getPipelineSummary(customerId: string) {
-    const [pendingApprovals, activeDeployments, failedDeployments, unresolvedDrifts] =
-      await Promise.all([
-        this.db.configurationCanvas.count({
-          where: { customerId, status: 'PENDING_APPROVAL' },
-        }),
-        this.db.deployment.count({
-          where: { customerId, status: { in: ['QUEUED', 'IN_PROGRESS', 'HEALTH_CHECKING'] } },
-        }),
-        this.db.deployment.count({
-          where: { customerId, status: 'FAILED' },
-        }),
-        this.db.driftRecord.count({
-          where: { customerId, isResolved: false },
-        }),
-      ])
+    const [pendingApprovals, activeDeployments, failedDeployments, unresolvedDrifts] = await Promise.all([
+      this.db.configurationCanvas.count({
+        where: { customerId, status: 'PENDING_APPROVAL' },
+      }),
+      this.db.deployment.count({
+        where: { customerId, status: { in: [...ACTIVE_DEPLOYMENT_STATUSES] } },
+      }),
+      this.db.deployment.count({
+        where: { customerId, status: 'FAILED' },
+      }),
+      this.db.driftRecord.count({
+        where: { customerId, isResolved: false },
+      }),
+    ])
 
     return {
       pendingValidations: 0, // Validations are synchronous
@@ -590,12 +681,7 @@ export class PipelineService {
     })
   }
 
-  private async createHistoryEntry(
-    canvasId: string,
-    userId: string,
-    action: string,
-    comment?: string,
-  ) {
+  private async createHistoryEntry(canvasId: string, userId: string, action: string, comment?: string) {
     const canvas = await this.db.configurationCanvas.findUniqueOrThrow({
       where: { id: canvasId },
       include: { sections: { include: { fields: true } } },

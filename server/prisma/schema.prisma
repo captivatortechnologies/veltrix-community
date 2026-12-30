@@ -100,6 +100,7 @@ model Organization {
 }
 
 model User {
+  reviewMentions ReviewMention[]
   id                    String                        @id @default(uuid())
   email                 String                        @unique
   name                  String?
@@ -706,6 +707,7 @@ model ConfigurationCanvas {
   // lastDriftCheckAt stamps when the most recent check finished.
   driftCheckState  String    @default("IDLE") // IDLE | CHECKING
   lastDriftCheckAt DateTime?
+  lastDriftCheckError String?
   customerId  String
   createdById String
   updatedById String?
@@ -925,7 +927,22 @@ model ConfigurationCanvasApprovalEnvironment {
 // Threaded review comments on a configuration canvas (GitHub-PR-style review).
 // A comment may optionally anchor to a specific version (historyId) and/or be
 // a reply to another comment (parentId), forming threads.
+model ReviewMention {
+  commentId String
+  userId    String
+  handle    String
+  createdAt DateTime @default(now())
+  readAt    DateTime?
+
+  comment ConfigurationCanvasComment @relation(fields: [commentId], references: [id], onDelete: Cascade)
+  user    User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@id([commentId, userId])
+  @@index([userId, readAt, createdAt])
+}
+
 model ConfigurationCanvasComment {
+  mentions ReviewMention[]
   id        String   @id @default(uuid())
   canvasId  String
   historyId String? // Optional anchor to a specific version/history entry
@@ -1133,6 +1150,8 @@ model Deployment {
   strategy      DeploymentStrategy @default(ROLLING)
   status        DeploymentStatus   @default(QUEUED)
   canaryPercent Int? // Current canary traffic %
+  lastDriftCheckAt DateTime?
+  lastDriftCheckError String?
   healthScore   Float? // 0-100 from app health checker
   errorRate     Float? // % errors during deployment
 
@@ -1213,6 +1232,7 @@ model EnvironmentPolicy {
 
 // Configuration drift detection records
 model DriftRecord {
+  canvasId      String? // Null for legacy incidents without an unambiguous owner
   id            String  @id @default(uuid())
   appId         String
   configTypeId  String // e.g. "indexes"
@@ -1235,6 +1255,7 @@ model DriftRecord {
   @@index([customerId, isResolved])
   @@index([appId, environmentId])
   @@index([detectedAt(sort: Desc)])
+  @@index([customerId, canvasId, environmentId, componentId, isResolved], map: "DriftRecord_canvas_scope_idx")
   @@map("DriftRecord")
 }
 
@@ -1396,4 +1417,17 @@ model ComplianceControlStatus {
   @@index([customerId])
   @@index([controlId])
   @@map("ComplianceControlStatus")
+}
+
+model CopilotSettings {
+  scope    String @id
+  settings Json
+}
+
+model CopilotUsage {
+  customerId String
+  month      String
+  tokens     BigInt @default(0)
+
+  @@id([customerId, month])
 }

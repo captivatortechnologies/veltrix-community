@@ -1,3 +1,4 @@
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 /**
  * Tests: AppPipelinePage — the generic, manifest-driven Pipeline surface that
  * shows the CI/CD pipeline for every configuration across EVERY configuration
@@ -135,6 +136,7 @@ function setApps(apps: EnabledApp[], loading = false) {
 
 function renderPage(url = '/apps/edr/pipeline') {
   return render(
+    <QueryClientProvider client={new QueryClient()}>
     <ToastProvider>
       <ConfirmationDialogProvider>
         <MemoryRouter initialEntries={[url]}>
@@ -145,7 +147,8 @@ function renderPage(url = '/apps/edr/pipeline') {
           </Routes>
         </MemoryRouter>
       </ConfirmationDialogProvider>
-    </ToastProvider>,
+    </ToastProvider>
+    </QueryClientProvider>,
   )
 }
 
@@ -199,6 +202,25 @@ describe('AppPipelinePage', () => {
     expect(within(table).getByText('Host Groups')).toBeInTheDocument()
     expect(within(table).getByText('Prevention Policies')).toBeInTheDocument()
     expect(api.getAll).toHaveBeenCalledWith({ toolType: 'edr' })
+  })
+
+  it('retries an unavailable list without prompting users to create a configuration', async () => {
+    api.getAll.mockRejectedValueOnce(new Error('List unavailable')).mockResolvedValue([draftHostGroup])
+    renderPage()
+    await screen.findByText('List unavailable')
+    expect(screen.queryByText('No configurations yet')).toBeNull()
+    await userEvent.click(screen.getByRole('button', { name: 'Retry' }))
+    expect(await screen.findByText('Windows Servers')).toBeInTheDocument()
+  })
+
+  it('distinguishes unavailable connections from an empty registry', async () => {
+    api.getAll.mockResolvedValue([approvedPolicy])
+    ;(resources.fetchComponents as Mock).mockRejectedValueOnce(new Error('Unavailable'))
+    renderPage()
+    expect(await screen.findByTitle('Could not verify deployment connections')).toBeDisabled()
+    expect(screen.queryByTitle(/Register a/)).toBeNull()
+    await userEvent.click(screen.getByRole('button', { name: 'Retry connections' }))
+    expect(await screen.findByTitle(/^Deploy/)).toBeEnabled()
   })
 
   it('shows an empty state with links into each configuration type when the app has no configurations', async () => {
@@ -266,7 +288,8 @@ describe('AppPipelinePage', () => {
     renderPage()
     await screen.findByText('Windows Servers')
 
-    await userEvent.click(screen.getByTitle('Validate'))
+    await userEvent.click(screen.getByRole('button', { name: 'More actions for Windows Servers' }))
+    await userEvent.click(await screen.findByRole('menuitem', { name: 'Validate' }))
 
     expect(await screen.findByText('Name is required')).toBeInTheDocument()
     expect(resources.validateCanvas).toHaveBeenCalledWith('c1')
@@ -277,7 +300,8 @@ describe('AppPipelinePage', () => {
     renderPage()
     await screen.findByText('Windows Servers')
 
-    await userEvent.click(screen.getByTitle('Edit'))
+    await userEvent.click(screen.getByRole('button', { name: 'More actions for Windows Servers' }))
+    await userEvent.click(await screen.findByRole('menuitem', { name: 'Edit' }))
 
     expect(await screen.findByText('config type page')).toBeInTheDocument()
   })
@@ -287,7 +311,8 @@ describe('AppPipelinePage', () => {
     renderPage()
     await screen.findByText('Windows Servers')
 
-    await userEvent.click(screen.getByTitle('Duplicate'))
+    await userEvent.click(screen.getByRole('button', { name: 'More actions for Windows Servers' }))
+    await userEvent.click(await screen.findByRole('menuitem', { name: 'Duplicate' }))
 
     await waitFor(() =>
       expect(api.duplicate).toHaveBeenCalledWith('c1', 'Windows Servers (Copy)'),
@@ -301,9 +326,12 @@ describe('AppPipelinePage', () => {
 
     const draftRow = screen.getByText('Windows Servers').closest('tr') as HTMLElement
     const approvedRow = screen.getByText('Strict Policy').closest('tr') as HTMLElement
-    expect(within(approvedRow).getByTitle('Only drafts can be deleted')).toBeDisabled()
+    await userEvent.click(within(approvedRow).getByRole('button', { name: /More actions/ }))
+    expect(await screen.findByRole('menuitem', { name: /Delete.*Only drafts/ })).toBeDisabled()
+    await userEvent.keyboard('{Escape}')
 
-    await userEvent.click(within(draftRow).getByTitle('Delete'))
+    await userEvent.click(within(draftRow).getByRole('button', { name: /More actions/ }))
+    await userEvent.click(await screen.findByRole('menuitem', { name: 'Delete' }))
     const dialog = await screen.findByRole('alertdialog')
     await userEvent.click(within(dialog).getByRole('button', { name: 'Delete' }))
 
@@ -330,23 +358,27 @@ describe('AppPipelinePage', () => {
     await screen.findByText('Windows Servers')
 
     const draftRow = screen.getByText('Windows Servers').closest('tr') as HTMLElement
-    expect(within(draftRow).getByTitle(/Approve this configuration to deploy/)).toBeDisabled()
+    expect(within(draftRow).getByText(/Approve this configuration to deploy/)).toBeInTheDocument()
+    expect(within(draftRow).queryByRole('button', { name: 'Deploy' })).toBeNull()
 
     const approvedRow = screen.getByText('Strict Policy').closest('tr') as HTMLElement
     await waitFor(() => expect(within(approvedRow).getByTitle(/^Deploy/)).not.toBeDisabled())
 
-    await userEvent.click(within(approvedRow).getByTitle(/^Deploy/))
+    await userEvent.click(within(approvedRow).getByRole('button', { name: 'Deploy' }))
 
+    const dialog = await screen.findByRole('dialog', { name: 'Deploy configuration' })
+    expect(resources.deployCanvas).not.toHaveBeenCalled()
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Deploy to Production' }))
     await waitFor(() => expect(resources.deployCanvas).toHaveBeenCalledWith('c2', 'env-1'))
-    expect(resources.pollDeployment).toHaveBeenCalledWith('d1')
+    expect(resources.pollDeployment).toHaveBeenCalledWith('d1', expect.objectContaining({ onStatus: expect.any(Function) }))
   })
 
-  it('opens the reviews drawer for a configuration', async () => {
-    api.getAll.mockResolvedValue([approvedPolicy])
+  it('offers Review as the next action for pending configurations', async () => {
+    api.getAll.mockResolvedValue([{ ...approvedPolicy, status: 'PENDING_APPROVAL' }])
     renderPage()
     await screen.findByText('Strict Policy')
 
-    await userEvent.click(screen.getByTitle('Reviews & comments'))
+    await userEvent.click(screen.getByRole('button', { name: 'Review' }))
 
     expect(await screen.findByRole('dialog', { name: /Reviews for Strict Policy/ })).toBeInTheDocument()
   })

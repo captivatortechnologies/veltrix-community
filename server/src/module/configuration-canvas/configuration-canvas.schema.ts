@@ -100,6 +100,9 @@ export const ConfigurationCanvasResponseSchema = z.object({
 
 // Query parameters schema
 export const ListConfigurationCanvasQuerySchema = z.object({
+  search: z.string().max(120).optional(),
+  environmentId: z.string().uuid().optional(),
+  mine: z.boolean().optional(),
   toolType: z.string().optional(),
   entityType: z.string().optional(),
   status: z.nativeEnum(ConfigCanvasStatus).optional(),

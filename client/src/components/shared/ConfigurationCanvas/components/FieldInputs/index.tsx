@@ -63,8 +63,27 @@ const fieldComponents: {
 /**
  * FieldInput - Main component that renders the appropriate field type
  */
+/** Field types whose inputs work with an array value. */
+const ARRAY_VALUED_TYPES: ReadonlySet<FieldType> = new Set<FieldType>([
+  'multiselect',
+  'tags',
+  'files',
+  'keyvalue',
+  'remote-multiselect',
+]);
+
 export const FieldInput: React.FC<FieldInputProps> = (props) => {
   const { field } = props;
+
+  // Legacy canvases stored '' (or null) for untouched array-valued fields;
+  // normalize empties to [] so the input renders correctly and any edit
+  // emits a proper array (new canvases seed [] — see canvasTemplate.ts).
+  if (
+    ARRAY_VALUED_TYPES.has(field.type) &&
+    (props.value === '' || props.value === null || props.value === undefined)
+  ) {
+    props = { ...props, value: [] };
+  }
 
   // Single narrowing boundary: the canvas hands us the value as `unknown`,
   // while the registry stores components typed for their concrete value

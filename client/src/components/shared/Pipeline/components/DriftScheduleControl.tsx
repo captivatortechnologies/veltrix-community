@@ -26,6 +26,8 @@ interface DriftScheduleControlProps {
  */
 export default function DriftScheduleControl({ appId, appName, className }: DriftScheduleControlProps) {
   const toast = useToast()
+  const [failed, setFailed] = useState(false)
+  const [attempt, setAttempt] = useState(0)
   const [schedule, setSchedule] = useState<DriftScheduleResponse | null>(null)
   const [saving, setSaving] = useState(false)
 
@@ -34,15 +36,27 @@ export default function DriftScheduleControl({ appId, appName, className }: Drif
     pipelineApi
       .getDriftSchedule()
       .then((s) => {
-        if (active) setSchedule(s)
+        if (!active) return
+        if (!s?.perApp || !Array.isArray(s.options) || !s.tenantDefault) {
+          setFailed(true)
+          return
+        }
+        setSchedule(s)
       })
-      .catch(() => {
-        /* leave unset; the control just doesn't render */
-      })
+      .catch(() => { if (active) setFailed(true) })
     return () => {
       active = false
     }
-  }, [])
+  }, [attempt])
+
+  if (failed) {
+    return (
+      <div role="alert" className="flex flex-wrap items-center gap-3 text-sm">
+        <span>Could not load the drift schedule.</span>
+        <button type="button" className="min-h-10 font-medium underline" onClick={() => { setFailed(false); setAttempt(n => n + 1) }}>Retry</button>
+      </div>
+    )
+  }
 
   if (!schedule) {
     return <p className={`text-sm text-gray-500 dark:text-gray-400 ${className ?? ''}`}>Loading drift schedule…</p>
@@ -56,7 +70,8 @@ export default function DriftScheduleControl({ appId, appName, className }: Drif
     try {
       if (isPerApp && value === INHERIT) {
         await pipelineApi.clearDriftSchedule(appId!)
-        const { [appId!]: _removed, ...rest } = schedule.perApp
+        const rest = { ...schedule.perApp }
+        delete rest[appId!]
         setSchedule({ ...schedule, perApp: rest })
         toast.success(`${appName ?? 'This app'} now inherits the tenant drift schedule.`)
       } else {
@@ -97,9 +112,11 @@ export default function DriftScheduleControl({ appId, appName, className }: Drif
         ))}
       </select>
       <p className="mt-1.5 text-xs text-gray-500 dark:text-gray-400">
-        How often the scheduled sweep checks {isPerApp ? "this app's" : 'your'} deployed configurations for drift.{' '}
+        Changes to this schedule save immediately.{' '}
         {isPerApp
-          ? 'Overrides the tenant default for this app.'
+          ? current === INHERIT
+            ? 'This app follows the organization schedule.'
+            : 'This app uses its own schedule.'
           : 'You can override this per app in each app’s settings. "Off" disables the scheduled check (you can still run it on demand).'}
       </p>
     </div>

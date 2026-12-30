@@ -1,5 +1,5 @@
 import prisma from '../../db'
-import { decryptCredentialSecrets } from '../../module/credential/credential.service'
+import { resolveAppCredential } from '../../module/okta-connector/renewal'
 import type { ComponentRef, CredentialRef } from './types'
 
 export interface ResolvedConnection {
@@ -21,24 +21,29 @@ export async function resolveConnectionForConfigType(
   customerId: string,
   appId: string,
   configTypeId: string,
+  opts: { environmentId?:string } = {},
 ): Promise<ResolvedConnection> {
   const app = await prisma.app.findUnique({ where: { appId } })
   const ct = app
     ? await prisma.appConfigurationType.findFirst({ where: { appId: app.id, configTypeId } })
     : null
 
-  const component = await prisma.component.findFirst({
+  const components = await prisma.component.findMany({
+    take: 2,
     where: {
       customerId,
+      ...(appId==='okta-identity'?{AND:[{type:{has:'okta-org'}}],...(opts.environmentId?{tags:{some:{tagId:opts.environmentId}}}:{})}:{}),
       ...(ct?.componentTypes?.length ? { type: { hasSome: ct.componentTypes } } : {}),
     },
   })
+  if (appId === 'okta-identity' && components.length>1) throw Error('Choose a single Okta organization.')
+  const component=components[0]
   if (!component) return { component: null, credential: null }
 
   const raw = component.credentialId
-    ? await prisma.credential.findUnique({ where: { id: component.credentialId } })
+    ? await prisma.credential.findFirst({ where: { id: component.credentialId, customerId } })
     : await prisma.credential.findFirst({ where: { toolId: component.toolId, customerId } })
-  const decrypted = raw ? decryptCredentialSecrets(raw) : null
+  const decrypted = raw ? await resolveAppCredential(raw) : null
 
   const componentRef: ComponentRef = {
     id: component.id,

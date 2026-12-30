@@ -39,6 +39,7 @@ const actionIcons: Record<ConfigActionType, typeof Plus> = {
   REJECTED: XCircle,
   DEPLOYED: Rocket,
   REVERTED: RotateCcw,
+  RESTORED: RotateCcw,
 };
 
 function VersionTimelineItemComponent({
@@ -110,11 +111,12 @@ function VersionTimelineItemComponent({
             {getUserDisplayName(entry.user)}
           </span>
 
-          {/* Action badge */}
-          <span className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-xs font-medium ${getActionColorClasses(entry.action)}`}>
-            <ActionIcon className="h-3 w-3" />
-            {getActionLabel(entry.action)}
-          </span>
+          {!(entry.action === 'DEPLOYED' && (entry.deployState === 'failed' || entry.deployState === 'deployed')) && (
+            <span className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-xs font-medium ${getActionColorClasses(entry.action)}`}>
+              <ActionIcon className="h-3 w-3" />
+              {getActionLabel(entry.action)}
+            </span>
+          )}
 
           {/* Deploy state badge */}
           {entry.deployState && (
@@ -245,6 +247,7 @@ function getActionIconColor(action: ConfigActionType): string {
     REJECTED: 'text-orange-600 dark:text-orange-400',
     DEPLOYED: 'text-purple-600 dark:text-purple-400',
     REVERTED: 'text-yellow-600 dark:text-yellow-400',
+    RESTORED: 'text-primary-subtle-foreground',
   };
   return colors[action] || 'text-gray-600 dark:text-gray-400';
 }
@@ -256,6 +259,7 @@ function getDeployStateIcon(state: DeployState | string | undefined): JSX.Elemen
     pending_approval: <Clock className="h-3 w-3" />,
     approved: <CheckCircle className="h-3 w-3" />,
     rejected: <XCircle className="h-3 w-3" />,
+    failed: <XCircle className="h-3 w-3" />,
     deployed: <Rocket className="h-3 w-3" />,
     draft: <Pencil className="h-3 w-3" />,
   };

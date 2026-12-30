@@ -10,6 +10,10 @@ import { appService } from '../../../services/appService'
 // ---------------------------------------------------------------------------
 
 vi.mock('../../../services/appService')
+const getDriftSchedule = vi.hoisted(() => vi.fn())
+vi.mock('../../../components/shared/Pipeline/api/pipelineApi', () => ({
+  pipelineApi: { getDriftSchedule },
+}))
 
 const { mockToastSuccess, mockToastError } = vi.hoisted(() => ({
   mockToastSuccess: vi.fn(),
@@ -100,6 +104,22 @@ const setupSuccessMock = () => {
 describe('AppSettingsDialog', () => {
   beforeEach(() => {
     vi.clearAllMocks()
+    getDriftSchedule.mockResolvedValue({
+      tenantDefault: 'daily', perApp: {}, options: ['off', 'hourly', 'daily', 'weekly'], defaultFrequency: 'daily',
+    })
+  })
+
+  it('recovers a missing drift schedule without clearing edits', async () => {
+    setupSuccessMock()
+    getDriftSchedule.mockResolvedValueOnce({})
+    renderDialog()
+    const user = userEvent.setup()
+    const field = await screen.findByDisplayValue('https://api.example.com')
+    await user.type(field, '/test')
+    await user.click(await screen.findByRole('button', { name: 'Retry' }))
+    expect(await screen.findByText(/follows the organization schedule/)).toBeInTheDocument()
+    expect(field).toHaveValue('https://api.example.com/test')
+    expect(appService.getAppSettings).toHaveBeenCalledTimes(1)
   })
 
   // -------------------------------------------------------------------------

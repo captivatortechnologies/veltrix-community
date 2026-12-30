@@ -1,3 +1,4 @@
+import { RemoteMultiSelectField } from './RemoteMultiSelectField';
 import React, { useState, useRef } from 'react';
 import { X } from 'lucide-react';
 import { FieldInputProps } from '../../types';
@@ -5,7 +6,22 @@ import { FieldInputProps } from '../../types';
 /**
  * TagsField - Multiple tags/values input
  */
-export const TagsField: React.FC<FieldInputProps<string[]>> = ({
+export const TagsField: React.FC<FieldInputProps<string[]>> = (props) => {
+  if (!props.field.optionsSource) return <ManualTags {...props} />;
+  return (
+    <div className="space-y-2">
+      <RemoteMultiSelectField {...props} />
+      {!props.disabled && (
+        <details>
+          <summary className="cursor-pointer text-xs font-medium text-content-secondary">Enter a reference manually</summary>
+          <ManualTags {...props} />
+        </details>
+      )}
+    </div>
+  );
+};
+
+const ManualTags: React.FC<FieldInputProps<string[]>> = ({
   field,
   value,
   onChange,

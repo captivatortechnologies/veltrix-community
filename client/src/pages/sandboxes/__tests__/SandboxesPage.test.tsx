@@ -127,6 +127,30 @@ describe('SandboxesPage', () => {
     expect(screen.getByText(/veltrix sandbox create/)).toBeInTheDocument()
   })
 
+  it('combines search with status and resets an empty result', async () => {
+    enableSandboxFeature()
+    vi.mocked(sandboxApi.list).mockResolvedValue([activeSandbox, syncedSandbox])
+    renderPage()
+    const user = userEvent.setup()
+    await user.type(await screen.findByRole('searchbox', { name: 'Search sandboxes' }), 'local')
+    expect(screen.getByText('local-dev')).toBeInTheDocument()
+    expect(screen.queryByText('feature-branch')).toBeNull()
+    await user.selectOptions(screen.getByLabelText('Filter by sandbox status'), 'SYNCING')
+    expect(screen.getByText('No matching sandboxes')).toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: 'Clear filters' }))
+    expect(screen.getByText('feature-branch')).toBeInTheDocument()
+  })
+
+  it('recovers from an error without showing a false empty state', async () => {
+    enableSandboxFeature()
+    vi.mocked(sandboxApi.list).mockRejectedValueOnce(new Error('Offline')).mockResolvedValue([activeSandbox])
+    renderPage()
+    expect(await screen.findByRole('alert')).toHaveTextContent('Offline')
+    expect(screen.queryByText('No sandboxes yet')).toBeNull()
+    await userEvent.click(screen.getByRole('button', { name: 'Retry' }))
+    expect(await screen.findByText('local-dev')).toBeInTheDocument()
+  })
+
   it('renders real sandbox data: status, relative expiry, relative last sync, and file summary', async () => {
     enableSandboxFeature()
     vi.mocked(sandboxApi.list).mockResolvedValue([activeSandbox, syncedSandbox])

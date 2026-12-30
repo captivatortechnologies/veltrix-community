@@ -1,4 +1,5 @@
 import React, { useState, useEffect } from 'react';
+import { RecordLoadState } from '@/components/ui/RecordLoadState';
 import { User, Mail, Building, Phone, MapPin, Calendar, Edit2, Save, X } from 'lucide-react';
 import { getProfile, updateProfile, UserProfile } from '../../services/profileService';
 
@@ -6,27 +7,33 @@ const ProfilePage: React.FC = () => {
   const [profile, setProfile] = useState<UserProfile | null>(null);
   const [isEditing, setIsEditing] = useState(false);
   const [editedProfile, setEditedProfile] = useState<UserProfile | null>(null);
-  const [isLoading, setIsLoading] = useState(true);
+  const [isSaving, setIsSaving] = useState(false);
+  const [failedAvatar, setFailedAvatar] = useState<string>();
   const [error, setError] = useState<string | null>(null);
   const [successMessage, setSuccessMessage] = useState<string | null>(null);
 
+  const [attempt, setAttempt] = useState(0);
   useEffect(() => {
-    const fetchProfile = async () => {
-      setIsLoading(true);
-      try {
-        const profileData = await getProfile();
-        setProfile(profileData);
-        setEditedProfile(profileData);
-      } catch (err) {
-        console.error('Error fetching profile:', err);
-        setError('Failed to load profile. Please try again later.');
-      } finally {
-        setIsLoading(false);
-      }
-    };
-    
-    fetchProfile();
-  }, []);
+    let active = true;
+    getProfile().then(data => {
+      if (!active) return;
+      setProfile(data);
+      setEditedProfile(data);
+    }).catch(() => {
+      if (active) setError('Could not load your profile. Check your connection and try again.');
+    });
+    return () => { active = false; };
+  }, [attempt]);
+
+  if (!profile) {
+    return (
+      <RecordLoadState
+        title="My Profile"
+        error={error}
+        onRetry={() => { setError(null); setAttempt(value => value + 1); }}
+      />
+    );
+  }
 
   const handleInputChange = (e: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) => {
     const { name, value } = e.target;
@@ -42,7 +49,8 @@ const ProfilePage: React.FC = () => {
   const handleSave = async () => {
     if (!editedProfile) return;
     
-    setIsLoading(true);
+    setIsSaving(true);
+    setError(null);
     try {
       // Only send the fields that can be updated
       const updatedProfile = await updateProfile({
@@ -55,6 +63,7 @@ const ProfilePage: React.FC = () => {
       });
       
       setProfile(updatedProfile);
+      setEditedProfile(updatedProfile);
       setIsEditing(false);
       setSuccessMessage('Profile updated successfully!');
       
@@ -66,39 +75,18 @@ const ProfilePage: React.FC = () => {
       console.error('Error updating profile:', err);
       setError('Failed to update profile. Please try again.');
     } finally {
-      setIsLoading(false);
+      setIsSaving(false);
     }
   };
 
   const handleCancel = () => {
+    setError(null);
     setEditedProfile(profile);
     setIsEditing(false);
   };
 
-  if (isLoading && !profile) {
-    return (
-      <div className="flex justify-center items-center h-96">
-        <div className="animate-spin rounded-full h-12 w-12 border-t-2 border-b-2 border-amber-500"></div>
-      </div>
-    );
-  }
-
-  if (error && !profile) {
-    return (
-      <div className="max-w-4xl mx-auto px-4 py-8">
-        <div className="bg-red-100 border-l-4 border-red-500 text-red-700 p-4 mb-6" role="alert">
-          <p>{error}</p>
-        </div>
-      </div>
-    );
-  }
-
-  if (!profile) {
-    return null;
-  }
-
   return (
-    <div className="max-w-4xl mx-auto px-4 py-8">
+    <div className="mx-auto max-w-4xl [overflow-wrap:anywhere]">
       <h1 className="text-2xl font-bold mb-6">My Profile</h1>
       
       {successMessage && (
@@ -115,15 +103,15 @@ const ProfilePage: React.FC = () => {
       
       <div className="bg-white dark:bg-gray-800 shadow-md rounded-lg overflow-hidden">
         {/* Profile header */}
-        <div className="bg-amber-500 dark:bg-amber-800 p-6 flex flex-col md:flex-row items-center md:items-start space-y-4 md:space-y-0 md:space-x-6">
-          <div className="w-24 h-24 rounded-full overflow-hidden border-4 border-white">
-            <img 
-              src={profile.avatarUrl} 
-              alt={profile.name} 
-              className="w-full h-full object-cover"
-            />
+        <div className="bg-amber-900 flex flex-col items-center gap-4 p-4 sm:p-6 lg:flex-row">
+          <div aria-hidden className="flex h-20 w-20 shrink-0 items-center justify-center overflow-hidden rounded-full bg-white text-2xl font-bold text-amber-800">
+            {profile.avatarUrl && failedAvatar !== profile.avatarUrl ? (
+              <img src={profile.avatarUrl} alt="" className="h-full w-full object-cover" onError={() => setFailedAvatar(profile.avatarUrl)} />
+            ) : (
+              (profile.name || profile.email).trim().split(/\s+/).slice(0, 2).map(word => word[0]).join('').toUpperCase()
+            )}
           </div>
-          <div className="text-center md:text-left">
+          <div className="min-w-0 text-center lg:text-left">
             <h2 className="text-2xl font-bold text-white">{profile.name}</h2>
             <p className="text-amber-200">{profile.role}</p>
             <p className="text-amber-100 mt-1">{profile.organization}</p>
@@ -132,23 +120,24 @@ const ProfilePage: React.FC = () => {
           {!isEditing ? (
             <button 
               onClick={() => setIsEditing(true)}
-              className="ml-auto bg-white text-amber-700 hover:bg-amber-50 px-4 py-2 rounded-md flex items-center"
+              className="shrink-0 lg:ml-auto bg-white text-amber-700 hover:bg-amber-50 px-4 py-2 rounded-md flex items-center"
             >
               <Edit2 size={16} className="mr-2" />
               Edit Profile
             </button>
           ) : (
-            <div className="ml-auto flex space-x-2">
+            <div className="shrink-0 lg:ml-auto flex flex-wrap justify-center gap-2">
               <button 
                 onClick={handleSave}
                 className="bg-green-500 text-white hover:bg-green-600 px-4 py-2 rounded-md flex items-center"
-                disabled={isLoading}
+                disabled={isSaving}
               >
                 <Save size={16} className="mr-2" />
-                Save
+                {isSaving ? 'Saving…' : 'Save'}
               </button>
               <button 
                 onClick={handleCancel}
+                disabled={isSaving}
                 className="bg-gray-300 text-gray-700 hover:bg-gray-400 px-4 py-2 rounded-md flex items-center"
               >
                 <X size={16} className="mr-2" />

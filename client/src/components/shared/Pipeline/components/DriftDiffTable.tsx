@@ -1,4 +1,5 @@
 import React from 'react'
+import './DriftDiffTable.css'
 import { Tooltip } from '@/components/shared/Tooltip'
 import type { DriftDiff } from '../api/pipelineApi'
 import { DRIFT_SEVERITY_CONFIG } from './severityConfig'
@@ -44,7 +45,7 @@ function formatValue(v: unknown): string {
  * subtle "—" when no actor could be attributed.
  */
 export const DriftDiffTable: React.FC<DriftDiffTableProps> = ({ diffs, className = '' }) => (
-  <div className={`overflow-x-auto ${className}`}>
+  <div className={`drift-comparison overflow-x-auto ${className}`}>
     <table className="w-full text-xs">
       <thead>
         <tr className="text-gray-500 dark:text-gray-400">
@@ -62,17 +63,17 @@ export const DriftDiffTable: React.FC<DriftDiffTableProps> = ({ diffs, className
           const when = formatWhen(actor?.at)
           return (
             <tr key={i}>
-              <td className="py-1.5 pr-3 text-gray-700 dark:text-gray-300 font-mono align-top">{diff.field}</td>
-              <td className="py-1.5 pr-3 text-green-700 dark:text-green-400 font-mono align-top whitespace-pre-wrap break-words max-w-xs">
+              <td data-label="Field" className="py-1.5 pr-3 text-gray-700 dark:text-gray-300 font-mono align-top">{diff.field}</td>
+              <td data-label="Expected" className="py-1.5 pr-3 text-green-700 dark:text-green-400 font-mono align-top whitespace-pre-wrap break-words max-w-xs">
                 {formatValue(diff.expected)}
               </td>
-              <td className="py-1.5 pr-3 text-red-600 dark:text-red-400 font-mono align-top whitespace-pre-wrap break-words max-w-xs">
+              <td data-label="Actual" className="py-1.5 pr-3 text-red-600 dark:text-red-400 font-mono align-top whitespace-pre-wrap break-words max-w-xs">
                 {formatValue(diff.actual)}
               </td>
-              <td className="py-1.5 pr-3">
+              <td data-label="Severity" className="py-1.5 pr-3">
                 <span className={severityStyle.textColor}>{diff.severity}</span>
               </td>
-              <td className="py-1.5">
+              <td data-label="Changed by" className="py-1.5">
                 {actor?.name ? (
                   <Tooltip content={actor.email}>
                     <span className="text-gray-700 dark:text-gray-300">

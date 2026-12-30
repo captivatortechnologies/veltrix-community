@@ -76,3 +76,40 @@ describe('detectForCanvasAndFinalize (async on-demand check)', () => {
     expect(updateMany.mock.calls[0][0].data.driftCheckState).toBe('IDLE')
   })
 })
+
+describe('Automatic drift target selection', () => {
+  it('checks the overdue environment and resolves the app schedule once', async () => {
+    const base = { canvasId: 'canvas', appId: 'app', customerId: 'tenant' }
+    const rows = [
+      { ...base, id: 'stage', environmentId: 'stage', lastDriftCheckAt: new Date() },
+      { ...base, id: 'prod', environmentId: 'prod', lastDriftCheckAt: null },
+    ]
+    const db = {
+      deployment: { findMany: jest.fn().mockResolvedValue(rows), update: jest.fn() },
+      configurationCanvas: { updateMany: jest.fn() },
+
+      driftSchedule: { findMany: jest.fn().mockResolvedValue([]) },
+    }
+    const detector = new DriftDetector(db as never, () => null)
+    detector.detectForDeployment = jest.fn().mockResolvedValue(undefined)
+    await detector.sweepAll()
+    expect(db.driftSchedule.findMany).toHaveBeenCalledTimes(1)
+    expect(detector.detectForDeployment).toHaveBeenCalledTimes(1)
+    expect(detector.detectForDeployment).toHaveBeenCalledWith(rows[1])
+  })
+
+  it('stops before selecting components when app metadata is missing', async () => {
+    const db = {
+      appConfigurationType: { findFirst: jest.fn().mockResolvedValue(null) },
+      component: { findMany: jest.fn() },
+    }
+    const detector = new DriftDetector(db as never, () => ({ driftDetect: jest.fn() }) as never)
+    await expect(
+      detector.detectForDeployment({ appId: 'slug', canvas: { entityType: 'rules' } } as never),
+    ).rejects.toThrow('registered configuration type')
+    expect(db.appConfigurationType.findFirst).toHaveBeenCalledWith({
+      where: { app: { appId: 'slug' }, configTypeId: 'rules' },
+    })
+    expect(db.component.findMany).not.toHaveBeenCalled()
+  })
+})

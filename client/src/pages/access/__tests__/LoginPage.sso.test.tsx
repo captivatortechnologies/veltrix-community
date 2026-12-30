@@ -1,3 +1,5 @@
+import { useFeatureFlags } from '../../../contexts/FeatureFlagContext';
+import { getCognitoConfig } from '../../../services/cognitoService';
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
@@ -12,6 +14,10 @@ import { oidcService } from '../../../services/oidcService';
 // yet, by definition). The generic OIDC "Continue with SSO" button must
 // therefore render unconditionally on the EMAIL step whenever OIDC is
 // enabled — not gated behind checkUserExists succeeding first.
+
+vi.mock('../../../contexts/FeatureFlagContext', () => ({
+  useFeatureFlags: vi.fn(() => ({ loading: false, isEnabled: () => true })),
+}));
 
 vi.mock('../../../services/authService', () => ({
   login: vi.fn(),
@@ -37,6 +43,21 @@ const renderPage = () =>
 
 describe('LoginPage — generic OIDC "Continue with SSO"', () => {
   beforeEach(() => vi.clearAllMocks());
+
+  it('skips disabled provider routes on local-only installations', async () => {
+    vi.mocked(useFeatureFlags).mockReturnValueOnce({
+      loading: false, isEnabled: () => false,
+    } as ReturnType<typeof useFeatureFlags>);
+    vi.useFakeTimers();
+    try {
+      renderPage();
+      await vi.advanceTimersByTimeAsync(500);
+      expect(getCognitoConfig).not.toHaveBeenCalled();
+      expect(oidcService.getConfig).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 
   it('does not render the SSO button when OIDC is disabled/unconfigured', async () => {
     vi.mocked(oidcService.getConfig).mockResolvedValue({

@@ -1,4 +1,6 @@
 import React, { useState, useEffect } from 'react';
+import { DirectorySearch } from '@/components/ui/DirectorySearch';
+import { usePermissions } from '../../hooks/usePermissions';
 import { getLocalUsers, getRoles, createUser, updateUser, deleteUser } from '../../services/userService';
 import { User } from '../../services/authService';
 import { createCognitoUser, getCognitoUsers } from '../../services/cognitoService';
@@ -19,6 +21,11 @@ interface Role {
 }
 
 const UserManagement: React.FC = () => {
+  const { hasPermission } = usePermissions();
+  const canWrite = hasPermission('user', 'write');
+  const [search, setSearch] = useState('');
+  const [attempt, setAttempt] = useState(0);
+  const [loadFailed, setLoadFailed] = useState(false);
   const [users, setUsers] = useState<ExtendedUser[]>([]);
   const [roles, setRoles] = useState<Role[]>([]);
   const [loading, setLoading] = useState(true);
@@ -46,6 +53,7 @@ const UserManagement: React.FC = () => {
     const fetchData = async () => {
       try {
         setLoading(true);
+        setLoadFailed(false);
         
         // Check if Cognito is enabled
         let cognitoConfig;
@@ -95,13 +103,13 @@ const UserManagement: React.FC = () => {
         setLoading(false);
       } catch (error) {
         console.error('Error fetching data:', error);
-        setError('Failed to load users and roles');
+        setLoadFailed(true);
         setLoading(false);
       }
     };
     
     fetchData();
-  }, []);
+  }, [attempt]);
 
   const handleFieldChange = (field: keyof typeof newUser, value: string) => {
     setNewUser((prev) => ({ ...prev, [field]: value }));
@@ -384,11 +392,23 @@ const UserManagement: React.FC = () => {
     return <div className="text-center py-4">Loading users...</div>;
   }
 
+  if (loadFailed) {
+    return <div role="alert" className="flex flex-wrap items-center justify-between gap-3 py-4">
+      <p>Failed to load users and roles</p>
+      <Button variant="secondary" onClick={() => setAttempt(n => n + 1)}>Retry</Button>
+    </div>;
+  }
+
+  const term = search.toLowerCase().trim();
+  const matches = users.filter(user => [
+    user.name, user.firstName, user.lastName, user.email, user.phoneNumber, user.role, user.authProvider || 'LOCAL',
+  ].join(' ').toLowerCase().includes(term));
+
   return (
-    <div className="bg-white dark:bg-gray-800 rounded-lg shadow p-6">
-      <div className="flex justify-between items-center mb-6">
+    <div className="min-w-0">
+      <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
         <h2 className="text-xl font-semibold text-gray-900 dark:text-white">Users</h2>
-        <Button
+        {canWrite && <Button
           variant="primary"
           leftIcon={<Plus size={16} aria-hidden="true" />}
           onClick={() => {
@@ -409,14 +429,14 @@ const UserManagement: React.FC = () => {
           }}
         >
           Add user
-        </Button>
+        </Button>}
       </div>
 
       {error && !isAddingUser && (
         <div className="bg-red-100 border border-red-400 text-red-700 px-4 py-3 rounded mb-4">
           <span className="font-bold">Error:</span> {error}
           <button 
-            className="float-right" 
+            className="float-right" aria-label="Dismiss error"
             onClick={() => setError(null)}
           >
             <X size={16} />
@@ -436,110 +456,56 @@ const UserManagement: React.FC = () => {
         onClose={handleCancel}
       />
 
-      <div className="overflow-x-auto">
-        <table className="min-w-full divide-y divide-gray-200 dark:divide-gray-700">
-          <thead className="bg-gray-50 dark:bg-gray-700">
-            <tr>
-              <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 dark:text-gray-300 uppercase tracking-wider">
-                Name
-              </th>
-              <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 dark:text-gray-300 uppercase tracking-wider">
-                Email
-              </th>
-              <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 dark:text-gray-300 uppercase tracking-wider">
-                Phone
-              </th>
-              <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 dark:text-gray-300 uppercase tracking-wider">
-                Role
-              </th>
-              {cognitoEnabled && (
-                <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 dark:text-gray-300 uppercase tracking-wider">
-                  Auth Provider
-                </th>
-              )}
-              <th className="px-6 py-3 text-right text-xs font-medium text-gray-500 dark:text-gray-300 uppercase tracking-wider">
-                Actions
-              </th>
-            </tr>
-          </thead>
-          <tbody className="bg-white dark:bg-gray-800 divide-y divide-gray-200 dark:divide-gray-700">
-            {users.length === 0 ? (
-              <tr>
-                <td colSpan={cognitoEnabled ? 6 : 5} className="px-6 py-4 text-center text-gray-500 dark:text-gray-400">
-                  No users found
+      <DirectorySearch label="Search users" placeholder="Search name, email or role"
+        value={search} onChange={setSearch} result={`${matches.length} of ${users.length} ${users.length === 1 ? 'user' : 'users'}`} />
+      <table aria-label="Users" className="mt-4 block w-full text-left text-sm">
+        <thead className="sr-only">
+          <tr><th>User</th><th>Role and sign-in</th><th>Phone</th><th>Actions</th></tr>
+        </thead>
+        <tbody className="block divide-y divide-border border-t border-border">
+          {matches.length === 0 && <tr className="block"><td colSpan={4} className="block py-8 text-center text-content-secondary">
+            {term ? 'No users match your search.' : 'No users found'}
+          </td></tr>}
+          {matches.map(user => {
+            const name = user.firstName && user.lastName ? `${user.firstName} ${user.lastName}` : user.name || user.email;
+            const provider = user.authProvider || 'LOCAL';
+            return (
+              <tr key={user.id} onClick={() => setDetailUser(user)}
+                className="grid cursor-pointer items-center gap-3 py-4 hover:bg-surface-hover sm:grid-cols-2 xl:grid-cols-[minmax(0,2fr)_minmax(0,1fr)_minmax(0,1fr)_auto] xl:px-2 [overflow-wrap:anywhere]">
+                <td className="flex min-w-0 items-center gap-3">
+                  <span aria-hidden className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-primary-subtle text-sm font-semibold text-primary-subtle-foreground">
+                    {name.trim().split(/\s+/).slice(0, 2).map(part => part[0]).join('').toUpperCase()}
+                  </span>
+                  <div className="min-w-0">
+                    <button type="button" title="View user details" className="text-left font-semibold hover:underline">{name}</button>
+                    {name !== user.email && <p className="mt-0.5 text-content-secondary">{user.email}</p>}
+                  </div>
+                </td>
+                <td className="flex flex-wrap items-center gap-2">
+                  <span className="rounded-full bg-surface px-2.5 py-1 text-xs font-medium">{user.role || 'No role'}</span>
+                  {(cognitoEnabled || user.authProvider) && <span className="text-xs text-content-secondary">{provider}</span>}
+                </td>
+                <td className="text-content-secondary">{user.phoneNumber || 'No phone number'}</td>
+                <td className="flex flex-wrap items-center gap-2 sm:justify-end" onClick={event => event.stopPropagation()}>
+                  {canWrite ? (
+                    <>
+                      <button type="button" title="Edit user" aria-label={`Edit ${name}`} onClick={() => handleEditStart(user)}
+                        className="inline-flex min-h-10 items-center gap-2 rounded-lg border border-border px-3 font-medium hover:bg-surface">
+                        <Edit size={15} aria-hidden /> Edit
+                      </button>
+                      <button type="button" title="Delete user" aria-label={`Delete ${name}`}
+                        onClick={() => { setUserToDelete(user); setShowDeleteConfirm(true); }}
+                        className="inline-flex h-10 w-10 items-center justify-center rounded-lg text-danger hover:bg-danger-subtle">
+                        <Trash2 size={16} aria-hidden />
+                      </button>
+                    </>
+                  ) : <button type="button" className="min-h-10 underline" onClick={() => setDetailUser(user)}>View details</button>}
                 </td>
               </tr>
-            ) : (
-              users.map((user) => (
-                <tr
-                  key={user.id}
-                  className="hover:bg-gray-50 dark:hover:bg-gray-700 cursor-pointer"
-                  onClick={() => setDetailUser(user)}
-                  title="View user details"
-                >
-                  <td className="px-6 py-4 whitespace-nowrap">
-                    <div className="text-sm font-medium text-gray-900 dark:text-white">
-                      {user.firstName && user.lastName 
-                        ? `${user.firstName} ${user.lastName}` 
-                        : user.name || ''}
-                    </div>
-                  </td>
-                  <td className="px-6 py-4 whitespace-nowrap">
-                    <div className="text-sm text-gray-500 dark:text-gray-300">{user.email}</div>
-                  </td>
-                  <td className="px-6 py-4 whitespace-nowrap">
-                    <div className="text-sm text-gray-500 dark:text-gray-300">{user.phoneNumber || '-'}</div>
-                  </td>
-                  <td className="px-6 py-4 whitespace-nowrap">
-                    <span className={`px-2 inline-flex text-xs leading-5 font-semibold rounded-full ${
-                      user.role === 'Admin' 
-                        ? 'bg-purple-100 text-purple-800 dark:bg-purple-900 dark:text-purple-200' 
-                        : user.role === 'User'
-                        ? 'bg-green-100 text-green-800 dark:bg-green-900 dark:text-green-200'
-                        : 'bg-yellow-100 text-yellow-800 dark:bg-yellow-900 dark:text-yellow-200'
-                    }`}>
-                      {user.role}
-                    </span>
-                  </td>
-                  {cognitoEnabled && (
-                    <td className="px-6 py-4 whitespace-nowrap">
-                      <span className={`px-2 inline-flex text-xs leading-5 font-semibold rounded-full ${
-                        user.authProvider === 'COGNITO' 
-                          ? 'bg-amber-100 text-amber-800 dark:bg-amber-900 dark:text-amber-200' 
-                          : 'bg-gray-100 text-gray-800 dark:bg-gray-700 dark:text-gray-300'
-                      }`}>
-                        {user.authProvider || 'LOCAL'}
-                      </span>
-                    </td>
-                  )}
-                  <td
-                    className="px-6 py-4 whitespace-nowrap text-right text-sm font-medium"
-                    onClick={(e) => e.stopPropagation()}
-                  >
-                    <button
-                      className="text-amber-700 hover:text-amber-900 dark:text-amber-400 dark:hover:text-amber-300 p-1 rounded-full hover:bg-amber-100 dark:hover:bg-amber-900 mr-3"
-                      onClick={() => handleEditStart(user)}
-                      title="Edit user"
-                    >
-                      <Edit size={18} />
-                    </button>
-                    <button
-                      className="text-red-600 hover:text-red-900 dark:text-red-400 dark:hover:text-red-300 p-1 rounded-full hover:bg-red-100 dark:hover:bg-red-900"
-                      onClick={() => {
-                        setUserToDelete(user);
-                        setShowDeleteConfirm(true);
-                      }}
-                      title="Delete user"
-                    >
-                      <Trash2 size={18} />
-                    </button>
-                  </td>
-                </tr>
-              ))
-            )}
-          </tbody>
-        </table>
-      </div>
+            );
+          })}
+        </tbody>
+      </table>
       
       {/* Delete Confirmation Dialog */}
       {showDeleteConfirm && userToDelete && (
@@ -578,6 +544,7 @@ const UserManagement: React.FC = () => {
       )}
 
       <UserDetailModal
+        canWrite={canWrite}
         user={detailUser}
         cognitoEnabled={cognitoEnabled}
         onClose={() => setDetailUser(null)}

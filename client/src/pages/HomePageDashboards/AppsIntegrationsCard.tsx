@@ -18,6 +18,7 @@ const AppsIntegrationsCard: React.FC = () => {
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
 
+  const [attempt, setAttempt] = useState(0)
   useEffect(() => {
     let cancelled = false
     setLoading(true)
@@ -25,7 +26,7 @@ const AppsIntegrationsCard: React.FC = () => {
     appService
       .listApps()
       .then((data) => {
-        if (!cancelled) setApps(data)
+        if (!cancelled) setApps(data.filter(app => app.installed))
       })
       .catch((err) => {
         if (!cancelled) setError(err instanceof Error ? err.message : 'Failed to load apps')
@@ -36,14 +37,14 @@ const AppsIntegrationsCard: React.FC = () => {
     return () => {
       cancelled = true
     }
-  }, [])
+  }, [attempt])
 
   const enabledCount = apps.filter((a) => a.enabled).length
 
   return (
-    <div className="bg-surface-raised rounded-lg shadow-md p-6 flex flex-col">
+    <div className="bg-surface-raised rounded-xl border border-border shadow-sm p-4 sm:p-5 flex flex-col">
       <div className="flex items-center justify-between mb-4">
-        <h3 className="text-lg font-medium text-content-secondary">Apps &amp; Integrations</h3>
+        <h2 className="text-lg font-semibold text-content-primary">Apps &amp; Integrations</h2>
         <Puzzle size={24} className="text-content-tertiary" aria-hidden="true" />
       </div>
 
@@ -56,7 +57,8 @@ const AppsIntegrationsCard: React.FC = () => {
       ) : error ? (
         <div className="flex items-start gap-2 text-danger text-sm">
           <AlertCircle size={16} className="mt-0.5 flex-shrink-0" aria-hidden="true" />
-          <span>{error}</span>
+          <span className="min-w-0 flex-1 [overflow-wrap:anywhere]">{error}</span>
+            <button className="font-medium underline" onClick={() => setAttempt(value => value + 1)}>Retry</button>
         </div>
       ) : apps.length === 0 ? (
         <div className="flex-1 flex flex-col justify-center text-center py-2">
@@ -77,7 +79,11 @@ const AppsIntegrationsCard: React.FC = () => {
             </span>
           </div>
           <p className="mt-2 text-sm text-content-secondary">
-            {apps.length - enabledCount} available to enable. Manage them below.
+            {enabledCount === apps.length ? 'All installed apps are enabled.' : (
+              <Link className="underline underline-offset-2" to="/apps?state=disabled">
+                Review {apps.length - enabledCount} disabled {apps.length - enabledCount === 1 ? 'app' : 'apps'}
+              </Link>
+            )}
           </p>
         </div>
       )}

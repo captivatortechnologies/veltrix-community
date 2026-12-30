@@ -1,3 +1,6 @@
+import { RotateCcw } from 'lucide-react'
+import { useReviewLink } from './reviews/useReviewLink'
+import './pipelineList.css'
 // ========================================================================
 // AppPipelinePage — a single, app-scoped surface showing the CI/CD pipeline
 // for EVERY configuration across ALL of an app's configuration types.
@@ -14,9 +17,16 @@
 // cross-type lens over the exact same data and actions, not a new pipeline.
 // ========================================================================
 
+import { DropdownMenu, DropdownMenuItem, DropdownMenuSeparator } from '@/components/shared/DropdownMenu'
+import { DeployConfirmDialog } from './DeployConfirmDialog'
+import { useRollbackReview } from './useRollbackReview'
+import { useRunActivity } from './useRunActivity'
+import { RunActivity } from './RunActivity'
 import React, { useCallback, useEffect, useMemo, useState } from 'react'
-import { Link, useNavigate, useParams } from 'react-router-dom'
+import { matchesStatus, pipelineOptions } from './pipelineStatus'
+import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import {
+  MoreHorizontal,
   RefreshCw,
   AlertCircle,
   Loader2,
@@ -45,7 +55,7 @@ import type {
 import { PipelineStatusBadge, PipelineTimeline } from '@/components/shared/Pipeline'
 import { Badge } from '@/components/shared/Badge'
 import { useApps } from '../../contexts/AppContext'
-import { appService } from '../../services/appService'
+import { useDeploymentTargets } from './useDeploymentTargets'
 import { getUser } from '../../services/authService'
 import { useToast } from '../../components/shared/Toast'
 import { useConfirmDialog } from '../../components/shared/ConfirmationDialog'
@@ -57,8 +67,7 @@ import { Modal } from '@/components/shared/Modal/Modal'
 import {
   validateCanvas,
   deployCanvas,
-  pollDeployment,
-  fetchComponents,
+  rollbackDeployment,
   fetchTags,
   fetchUsers,
   type CanvasValidationResult,
@@ -70,6 +79,9 @@ import {
 // Status presentation (human labels for filters/toasts — the badge itself is
 // the shared PipelineStatusBadge, which has its own internal presentation).
 // ---------------------------------------------------------------------------
+
+const primaryActionClass =
+  'order-first inline-flex items-center gap-2 rounded-lg bg-primary px-3 py-2 text-sm font-medium text-white hover:opacity-90 disabled:opacity-50'
 
 const STATUS_LABEL: Record<string, string> = {
   DRAFT: 'Draft',
@@ -181,7 +193,7 @@ const AppPipelinePage: React.FC = () => {
 
   const [configurations, setConfigurations] = useState<ConfigurationCanvasListItem[]>([])
   const [isLoading, setIsLoading] = useState(true)
-  const [error, setError] = useState<string | null>(null)
+  const [listError, setListError] = useState<string | null>(null)
 
   // Tags / environments (for the Environment filter + the approval dialog).
   const [availableTags, setAvailableTags] = useState<PlatformTag[]>([])
@@ -189,11 +201,11 @@ const AppPipelinePage: React.FC = () => {
   // Connections + each configuration type's declared target componentTypes,
   // keyed by entityType so the deploy prerequisite check works per-row across
   // every configuration type on the app, not just one.
-  const [componentTypesByEntity, setComponentTypesByEntity] = useState<Record<string, string[]>>({})
-  const [components, setComponents] = useState<PlatformComponent[]>([])
+  const { components, componentTypesByEntity, targetBlock, failed: targetsFailed, retry: retryTargets } =
+    useDeploymentTargets(appId, ready)
 
   // Per-config async actions
-  const [busy, setBusy] = useState<{ id: string; action: 'validate' | 'deploy' | 'duplicate' } | null>(
+  const [busy, setBusy] = useState<{ id: string; action: 'validate' | 'deploy' | 'duplicate' | 'rollback' } | null>(
     null,
   )
   const [validation, setValidation] = useState<{
@@ -204,7 +216,9 @@ const AppPipelinePage: React.FC = () => {
 
   // Approval dialog
   const [approvalConfig, setApprovalConfig] = useState<ConfigurationCanvasListItem | null>(null)
-  const [deployError, setDeployError] = useState<{ name: string; message: string } | null>(null)
+  const { trackRun, runs, dismiss } = useRunActivity()
+  const [deployRequest, setDeployRequest] = useState<ConfigurationCanvasListItem | null>(null)
+  const [deployError, setDeployError] = useState<{ title?: string; name: string; message: string } | null>(null)
 
   // Reviews drawer (GitHub-PR-style review surface) + per-config approval summaries.
   const [reviewsConfig, setReviewsConfig] = useState<ConfigurationCanvasListItem | null>(null)
@@ -232,12 +246,12 @@ const AppPipelinePage: React.FC = () => {
   const fetchConfigurations = useCallback(async () => {
     if (!ready) return
     setIsLoading(true)
-    setError(null)
+    setListError(null)
     try {
       const data = await configurationCanvasApi.getAll({ toolType: appId })
       setConfigurations(data)
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to load configurations')
+      setListError(err instanceof Error ? err.message : 'Failed to load configurations')
     } finally {
       setIsLoading(false)
     }
@@ -246,9 +260,9 @@ const AppPipelinePage: React.FC = () => {
   useEffect(() => {
     void fetchConfigurations()
   }, [fetchConfigurations])
+  useReviewLink(configurations, setReviewsConfig, fetchConfigurations)
 
-  // Lazily load "Approved X/Y" summaries for configs in a review-relevant status so the
-  // deploy affordance can surface progress without weighing down the list fetch.
+  // Support older servers that omit approval totals from the list response.
   useEffect(() => {
     const relevant = configurations.filter(
       (c) =>
@@ -263,7 +277,7 @@ const AppPipelinePage: React.FC = () => {
     let active = true
     void Promise.all(
       relevant.map((c) =>
-        configurationCanvasApi
+        c.approvalSummary ? [c.id, c.approvalSummary] as const : configurationCanvasApi
           .getApprovals(c.id)
           .then(
             (a) => [c.id, { approved: a.summary.approved, total: a.summary.total }] as const,
@@ -283,28 +297,12 @@ const AppPipelinePage: React.FC = () => {
     }
   }, [configurations])
 
-  // Tags + components + EVERY configuration type's target componentTypes
-  // (from the app detail), keyed by entityType.
   useEffect(() => {
     if (!ready) return
     let active = true
     void fetchTags().then((t) => {
       if (active) setAvailableTags(t)
     })
-    void fetchComponents().then((c) => {
-      if (active) setComponents(c)
-    })
-    appService
-      .getAppDetail(appId)
-      .then((detail) => {
-        if (!active) return
-        const map: Record<string, string[]> = {}
-        for (const ct of detail.configurationTypes) map[ct.id] = ct.componentTypes ?? []
-        setComponentTypesByEntity(map)
-      })
-      .catch(() => {
-        if (active) setComponentTypesByEntity({})
-      })
     return () => {
       active = false
     }
@@ -330,7 +328,14 @@ const AppPipelinePage: React.FC = () => {
 
   // --- Search / filter / sort / pagination over the configuration list --------
   const [search, setSearch] = useState('')
-  const [statusFilter, setStatusFilter] = useState<string | null>(null)
+  const [params, setParams] = useSearchParams()
+  const statusFilter = params.get('status')
+  const setStatusFilter = (value: string | null) => {
+    const next = new URLSearchParams(params)
+    if (value) next.set('status', value)
+    else next.delete('status')
+    setParams(next, { replace: true })
+  }
   const [typeFilter, setTypeFilter] = useState<string | null>(null)
   const [envFilter, setEnvFilter] = useState<string | null>(null)
   const [sortField, setSortField] = useState<'name' | 'type' | 'status' | 'updatedAt'>('updatedAt')
@@ -377,7 +382,7 @@ const AppPipelinePage: React.FC = () => {
           c.name.toLowerCase().includes(q) || (c.description ?? '').toLowerCase().includes(q),
       )
     }
-    if (statusFilter) rows = rows.filter((c) => c.status === statusFilter)
+    if (statusFilter) rows = rows.filter((c) => matchesStatus(c.status, statusFilter))
     if (typeFilter) rows = rows.filter((c) => c.entityType === typeFilter)
     if (envFilter) rows = rows.filter((c) => (c.tags ?? []).some((t) => t.tagId === envFilter))
     const dir = sortDir === 'asc' ? 1 : -1
@@ -414,7 +419,7 @@ const AppPipelinePage: React.FC = () => {
     (config: ConfigurationCanvasListItem) => {
       // The config type page owns the canvas editor — this page is a
       // cross-type lens, not a second editor.
-      navigate(`/apps/${appId}/config/${config.entityType}`)
+      navigate(`/apps/${appId}/config/${config.entityType}?edit=${encodeURIComponent(config.id)}`)
     },
     [navigate, appId],
   )
@@ -473,36 +478,74 @@ const AppPipelinePage: React.FC = () => {
     [toast],
   )
 
-  const handleDeploy = useCallback(
-    async (config: ConfigurationCanvasListItem) => {
-      const environmentId = config.tags?.[0]?.tagId
-      if (!environmentId) {
-        toast.error('Assign an environment before deploying.')
-        return
+  const handleDeploy = useCallback((config: ConfigurationCanvasListItem) => {
+    if (!config.tags?.length) {
+      toast.error('Assign an environment before deploying.')
+      return
+    }
+    setDeployRequest(config)
+  }, [toast])
+
+  async function confirmDeploy(environmentId: string) {
+    const config = deployRequest
+    const selected = config?.tags?.find(tag => tag.tagId === environmentId)
+    if (!config || !selected || deployBlockedReason({ ...config, tags: [selected] })) return
+    setDeployRequest(null)
+    setBusy({ id: config.id, action: 'deploy' })
+    try {
+      const { deploymentId } = await deployCanvas(config.id, environmentId)
+      const environment = selected.tag.name
+      toast.info('Deploying to ' + environment + '…')
+      const status = await trackRun({ id: deploymentId, canvasId: config.id, name: config.name, environment, action: 'Deployment' })
+      if (status?.status === 'SUCCEEDED') {
+        toast.success('Deployment succeeded.')
+      } else if (status?.status === 'FAILED' || status?.status === 'ROLLED_BACK') {
+        const restored = status.status === 'ROLLED_BACK'
+        setDeployError({
+          name: config.name,
+          title: restored ? 'Deployment rolled back' : 'Deployment failed',
+          message: status.error || (restored ? 'The previous configuration was restored.' : 'The deployment failed without reporting a reason.'),
+        })
+      } else {
+        toast.info('Deployment submitted. Check deployment history for updates.')
       }
-      setBusy({ id: config.id, action: 'deploy' })
+      await fetchConfigurations()
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Deployment failed')
+    } finally {
+      setBusy(null)
+    }
+  }
+
+  const { reviewRollback, rollbackDialog } = useRollbackReview()
+  const handleRollback = useCallback(
+    async (config: ConfigurationCanvasListItem, preferred?: string) => {
+      const target = await reviewRollback(config, preferred)
+      if (!target) return
+      setBusy({ id: config.id, action: 'rollback' })
       try {
-        const { deploymentId } = await deployCanvas(config.id, environmentId)
-        toast.info('Deployment started…')
-        const status = await pollDeployment(deploymentId)
-        if (status?.status === 'SUCCEEDED') {
-          toast.success('Deployment succeeded.')
-        } else if (status) {
+        const { deploymentId } = await rollbackDeployment(target.id, target.reason)
+        toast.info('Rollback started…')
+        const status = await trackRun({ id: deploymentId, canvasId: config.id, name: config.name, environment: target.environment, action: 'Rollback' })
+        if (status?.status === 'ROLLED_BACK' || status?.status === 'SUCCEEDED') {
+          toast.success('Rollback complete.')
+        } else if (status?.status === 'FAILED') {
           setDeployError({
             name: config.name,
-            message:
-              status.error ||
-              `Deployment ${(STATUS_LABEL[status.status] ?? status.status).toLowerCase()}.`,
+            title: 'Rollback failed',
+            message: status.error || `Rollback ${(STATUS_LABEL[status.status] ?? status.status).toLowerCase()}.`,
           })
+        } else {
+          toast.info('Rollback submitted. Check deployment history for the latest status.')
         }
         await fetchConfigurations()
       } catch (err) {
-        toast.error(err instanceof Error ? err.message : 'Deployment failed')
+        toast.error(err instanceof Error ? err.message : 'Rollback failed')
       } finally {
         setBusy(null)
       }
     },
-    [toast, fetchConfigurations],
+    [reviewRollback, toast, fetchConfigurations, trackRun],
   )
 
   const handleApprovalSubmit = useCallback(
@@ -513,6 +556,7 @@ const AppPipelinePage: React.FC = () => {
         data.approverIds,
         data.environmentIds || [],
         data.comment,
+        ...(data.independentReview ? [true] as const : [] as const),
       )
       toast.success(`"${approvalConfig.name}" submitted for approval.`)
       await fetchConfigurations()
@@ -537,15 +581,17 @@ const AppPipelinePage: React.FC = () => {
       const retryable = config.status === 'DEPLOYMENT_FAILED' || config.status === 'ROLLED_BACK'
       if (config.status !== 'APPROVED' && !retryable) return 'Approve this configuration to deploy'
       if (!config.tags?.[0]?.tagId) return 'Assign an environment to deploy'
+      if (targetBlock) return targetBlock
       const matching = matchingComponentsFor(config.entityType)
-      if (matching.length === 0) {
+      if (!matching.some(component => !component.tags ||
+        component.tags.some(tag => config.tags?.some(assigned => assigned.tagId === tag.id)))) {
         const types = componentTypesByEntity[config.entityType] ?? []
         const target = types.length > 0 ? types.join('/') : 'target'
         return `Register a ${target} connection to deploy`
       }
       return null
     },
-    [matchingComponentsFor, componentTypesByEntity],
+    [targetBlock, matchingComponentsFor, componentTypesByEntity],
   )
 
   // --- Resolution states, cheapest first ----------------------------------
@@ -573,13 +619,13 @@ const AppPipelinePage: React.FC = () => {
 
   return (
     <AppShell app={app} navItems={navItems} activePath="/pipeline">
-      <div className="space-y-6 p-4 sm:p-6">
+      <div className="space-y-5 py-4 sm:p-6">
         {/* Header */}
-        <div className="flex flex-wrap items-start justify-between gap-3">
+        <div className="flex items-start justify-between gap-3">
           <div>
             <h1 className="text-xl font-semibold text-gray-900 dark:text-white">Pipeline</h1>
             <p className="mt-1 text-sm text-gray-500 dark:text-gray-400">
-              The CI/CD pipeline for every configuration across all of {app.name}&apos;s configuration types.
+              Review and deploy {app.name} configurations.
             </p>
           </div>
           <div className="flex items-center gap-2">
@@ -593,6 +639,7 @@ const AppPipelinePage: React.FC = () => {
             </button>
           </div>
         </div>
+        <RunActivity runs={runs} dismiss={dismiss} />
 
         {/* Validation results */}
         {validation && (
@@ -603,23 +650,15 @@ const AppPipelinePage: React.FC = () => {
           />
         )}
 
-        {/* Error banner */}
-        {error && (
-          <div className="flex items-center gap-3 rounded-lg border border-red-200 bg-red-50 p-4 dark:border-red-800 dark:bg-red-900/20">
-            <AlertCircle className="h-5 w-5 flex-shrink-0 text-red-600 dark:text-red-400" />
-            <p className="text-sm text-red-700 dark:text-red-300">{error}</p>
-            <button
-              onClick={() => setError(null)}
-              className="ml-auto text-red-600 hover:text-red-800 dark:text-red-400"
-              aria-label="Dismiss error"
-            >
-              &times;
-            </button>
+        {targetsFailed && (
+          <div role="alert" className="flex flex-wrap items-center gap-3 rounded-lg border border-border p-4 text-sm">
+            {targetBlock}
+            <button className="font-semibold underline" onClick={retryTargets}>Retry connections</button>
           </div>
         )}
 
         {/* Search / filter / sort toolbar */}
-        {!isLoading && configurations.length > 0 && (
+        {!isLoading && !listError && configurations.length > 0 && (
           <div className="flex flex-wrap items-center justify-between gap-3">
             <FilterBar
               search={{
@@ -631,7 +670,7 @@ const AppPipelinePage: React.FC = () => {
                 {
                   key: 'status',
                   label: 'Status',
-                  options: statusFilterOptions,
+                  options: pipelineOptions(statusFilterOptions, statusFilter),
                   value: statusFilter,
                   onChange: setStatusFilter,
                   alwaysVisible: true,
@@ -675,6 +714,11 @@ const AppPipelinePage: React.FC = () => {
         <div className="rounded-lg border border-gray-200 bg-white dark:border-gray-700 dark:bg-gray-800">
           {isLoading ? (
             <CenteredSpinner label="Loading pipeline…" />
+          ) : listError ? (
+            <div role="alert" className="space-y-3 p-6 text-center">
+              <p>{listError}</p>
+              <button className="rounded-lg border border-border px-4 py-2" onClick={() => void fetchConfigurations()}>Retry</button>
+            </div>
           ) : configurations.length === 0 ? (
             <div className="flex flex-col items-center justify-center px-4 py-16 text-center">
               <div className="mb-4 flex h-16 w-16 items-center justify-center rounded-full bg-gray-100 dark:bg-gray-700">
@@ -707,9 +751,9 @@ const AppPipelinePage: React.FC = () => {
               No configurations match your search or filters.
             </div>
           ) : (
-            <div className="overflow-x-auto">
-              <table className="w-full">
-                <thead className="bg-gray-50 dark:bg-gray-700/50">
+            <div className="app-pipeline-list overflow-x-auto">
+              <table className="w-full max-xl:block max-xl:[&_tbody]:block max-xl:[&_td]:block max-xl:[&_td]:min-w-0 max-xl:[&_td]:p-1 max-xl:[&_td]:[overflow-wrap:anywhere]">
+                <thead className="max-xl:sr-only bg-gray-50 dark:bg-gray-700/50">
                   <tr>
                     <th scope="col" className="w-10 px-2 py-3" aria-hidden="true" />
                     <th className="px-4 py-3 text-left text-xs font-medium uppercase tracking-wider text-gray-500 dark:text-gray-400">
@@ -739,12 +783,15 @@ const AppPipelinePage: React.FC = () => {
                   {pageConfigs.map((config) => {
                     const rowBusy = busy?.id === config.id
                     const blockedReason = deployBlockedReason(config)
+                    const awaitingReview = config.status === 'PENDING_APPROVAL'
+                    const retryable = config.status === 'DEPLOYMENT_FAILED' || config.status === 'ROLLED_BACK'
+                    const showDeploy = config.status === 'APPROVED' || retryable
                     const expanded = expandedIds.has(config.id)
                     const envTags = config.tags ?? []
                     return (
                       <React.Fragment key={config.id}>
-                        <tr className="hover:bg-gray-50 dark:hover:bg-gray-700/50">
-                          <td className="px-2 py-4">
+                        <tr className="pipeline-item max-xl:grid max-xl:grid-cols-2 max-xl:items-center max-xl:gap-1 max-xl:p-3 hover:bg-gray-50 dark:hover:bg-gray-700/50">
+                          <td className="max-xl:col-start-2 max-xl:row-start-1 max-xl:z-10 max-xl:justify-self-end px-2 py-4">
                             <button
                               onClick={() => toggleExpand(config.id)}
                               aria-expanded={expanded}
@@ -753,7 +800,7 @@ const AppPipelinePage: React.FC = () => {
                                   ? `Hide pipeline stages for ${config.name}`
                                   : `Show pipeline stages for ${config.name}`
                               }
-                              className="rounded p-1 text-gray-400 hover:bg-gray-100 hover:text-gray-600 dark:hover:bg-gray-700 dark:hover:text-gray-300"
+                              className="rounded p-1 max-xl:p-3 text-gray-400 hover:bg-gray-100 hover:text-gray-600 dark:hover:bg-gray-700 dark:hover:text-gray-300"
                             >
                               {expanded ? (
                                 <ChevronDown className="h-4 w-4" />
@@ -762,9 +809,9 @@ const AppPipelinePage: React.FC = () => {
                               )}
                             </button>
                           </td>
-                          <td className="px-4 py-4">
+                          <td className="max-xl:col-start-1 max-xl:col-end-3 max-xl:row-start-1 max-xl:mr-10 px-4 py-4">
                             <div className="flex items-center gap-3">
-                              <div className="flex h-10 w-10 items-center justify-center rounded-lg bg-indigo-100 dark:bg-indigo-900/30">
+                              <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-indigo-100 dark:bg-indigo-900/30">
                                 <FileText className="h-5 w-5 text-indigo-600 dark:text-indigo-400" />
                               </div>
                               <div>
@@ -790,6 +837,9 @@ const AppPipelinePage: React.FC = () => {
                           </td>
                           <td className="px-4 py-4">
                             <PipelineStatusBadge status={config.status} size="sm" />
+                            {(showDeploy || config.status === 'DRAFT') && (
+                              <p className="mt-1 text-xs text-content-secondary">{blockedReason ?? (retryable ? 'Ready to retry' : 'Ready to deploy')}</p>
+                            )}
                             {approvalSummaries[config.id] && (
                               <div className="mt-1 text-xs font-medium text-gray-500 dark:text-gray-400">
                                 Approved {approvalSummaries[config.id].approved}/
@@ -813,92 +863,88 @@ const AppPipelinePage: React.FC = () => {
                               </div>
                             )}
                           </td>
-                          <td className="px-4 py-4 text-sm text-gray-500 dark:text-gray-400">
-                            {new Date(config.updatedAt).toLocaleDateString()}
+                          <td className="max-xl:col-span-2 px-4 py-4 text-sm text-gray-500 dark:text-gray-400">
+                            <span className="xl:hidden">Updated </span>{new Date(config.updatedAt).toLocaleDateString()}
                           </td>
-                          <td className="px-4 py-4">
-                            <div className="flex items-center justify-end gap-1">
-                              <button
-                                onClick={() => void handleValidate(config)}
-                                disabled={rowBusy}
-                                title="Validate"
-                                className="rounded p-1.5 text-gray-500 hover:bg-gray-100 hover:text-indigo-600 disabled:opacity-50 dark:text-gray-400 dark:hover:bg-gray-700 dark:hover:text-indigo-400"
-                              >
-                                {rowBusy && busy?.action === 'validate' ? (
-                                  <Loader2 className="h-4 w-4 animate-spin" />
-                                ) : (
-                                  <CheckCircle2 className="h-4 w-4" />
-                                )}
-                              </button>
-                              <button
-                                onClick={() => handleEdit(config)}
-                                title="Edit"
-                                className="rounded p-1.5 text-gray-500 hover:bg-gray-100 hover:text-amber-700 dark:text-gray-400 dark:hover:bg-gray-700 dark:hover:text-amber-400"
-                              >
-                                <Edit2 className="h-4 w-4" />
-                              </button>
-                              <button
-                                onClick={() => handleLinkTicket(config)}
-                                title="Change / issue tickets"
-                                className="rounded p-1.5 text-gray-500 hover:bg-gray-100 hover:text-indigo-600 dark:text-gray-400 dark:hover:bg-gray-700 dark:hover:text-indigo-400"
-                              >
-                                <Ticket className="h-4 w-4" />
-                              </button>
+                          <td className="max-xl:col-start-1 max-xl:col-end-3 px-4 py-4">
+                            <div className="flex items-center justify-end gap-1.5">
                               {config.status === 'DRAFT' && (
-                                <button
-                                  onClick={() => setApprovalConfig(config)}
-                                  title="Submit for approval"
-                                  className="rounded p-1.5 text-gray-500 hover:bg-gray-100 hover:text-amber-700 dark:text-gray-400 dark:hover:bg-gray-700 dark:hover:text-amber-400"
-                                >
+                                <button onClick={() => setApprovalConfig(config)} title="Submit for approval" className={primaryActionClass} disabled={rowBusy}>
                                   <Send className="h-4 w-4" />
+                                  <span>Submit for approval</span>
                                 </button>
                               )}
-                              <button
-                                onClick={() => setReviewsConfig(config)}
-                                title="Reviews & comments"
-                                className="rounded p-1.5 text-gray-500 hover:bg-gray-100 hover:text-indigo-600 dark:text-gray-400 dark:hover:bg-gray-700 dark:hover:text-indigo-400"
+                              {awaitingReview && (
+                                <button onClick={() => setReviewsConfig(config)} title="Reviews & comments" className={primaryActionClass}>
+                                  <GitPullRequest className="h-4 w-4" />
+                                  <span>Review</span>
+                                </button>
+                              )}
+                              {showDeploy && (
+                                <button
+                                  onClick={() => void handleDeploy(config)}
+                                  disabled={!!blockedReason || rowBusy}
+                                  title={blockedReason ?? (retryable ? 'Retry deployment' : 'Deploy')}
+                                  className={primaryActionClass}
+                                >
+                                  {rowBusy && busy?.action === 'deploy' ? (
+                                    <Loader2 className="h-4 w-4 animate-spin" />
+                                  ) : (
+                                    <Rocket className="h-4 w-4" />
+                                  )}
+                                  <span>{retryable ? 'Retry deployment' : 'Deploy'}</span>
+                                </button>
+                              )}
+                              <DropdownMenu
+                                label={`More actions for ${config.name}`}
+                                trigger={rowBusy && busy?.action === 'validate'
+                                  ? <Loader2 className="h-4 w-4 animate-spin" />
+                                  : <MoreHorizontal className="h-4 w-4" />}
+                                showChevron={false}
+                                triggerClassName="rounded-md p-2 text-content-secondary hover:bg-surface-hover hover:text-content-primary"
+                                widthClassName="w-64"
+                                floating
                               >
-                                <GitPullRequest className="h-4 w-4" />
-                              </button>
-                              <button
-                                onClick={() => void handleDeploy(config)}
-                                disabled={!!blockedReason || rowBusy}
-                                title={
-                                  approvalSummaries[config.id]
-                                    ? `${blockedReason ?? 'Deploy'} · Approved ${approvalSummaries[config.id].approved}/${approvalSummaries[config.id].total}`
-                                    : blockedReason ?? 'Deploy'
-                                }
-                                aria-disabled={!!blockedReason || rowBusy}
-                                className="rounded p-1.5 text-gray-500 hover:bg-gray-100 hover:text-indigo-600 disabled:opacity-40 disabled:hover:bg-transparent dark:text-gray-400 dark:hover:bg-gray-700 dark:hover:text-indigo-400"
-                              >
-                                {rowBusy && busy?.action === 'deploy' ? (
-                                  <Loader2 className="h-4 w-4 animate-spin" />
-                                ) : (
-                                  <Rocket className="h-4 w-4" />
+                                <DropdownMenuItem icon={<CheckCircle2 size={16} />} disabled={rowBusy} onSelect={() => void handleValidate(config)}>
+                                  Validate
+                                </DropdownMenuItem>
+                                <DropdownMenuItem icon={<Edit2 size={16} />} disabled={rowBusy} onSelect={() => handleEdit(config)}>
+                                  Edit
+                                </DropdownMenuItem>
+                                {['DEPLOYED','DEPLOYMENT_FAILED'].includes(config.status) && (
+                                  <DropdownMenuItem icon={<RotateCcw size={16} />} disabled={rowBusy} onSelect={() => void handleRollback(config)}>
+                                    Roll back
+                                  </DropdownMenuItem>
                                 )}
-                              </button>
-                              <button
-                                onClick={() => void handleDuplicate(config)}
-                                disabled={rowBusy}
-                                title="Duplicate"
-                                className="rounded p-1.5 text-gray-500 hover:bg-gray-100 hover:text-green-600 disabled:opacity-50 dark:text-gray-400 dark:hover:bg-gray-700 dark:hover:text-green-400"
-                              >
-                                <Copy className="h-4 w-4" />
-                              </button>
-                              <button
-                                onClick={() => void handleDelete(config)}
-                                disabled={config.status !== 'DRAFT'}
-                                title={config.status === 'DRAFT' ? 'Delete' : 'Only drafts can be deleted'}
-                                className="rounded p-1.5 text-gray-500 hover:bg-gray-100 hover:text-red-600 disabled:opacity-40 dark:text-gray-400 dark:hover:bg-gray-700 dark:hover:text-red-400"
-                              >
-                                <Trash2 className="h-4 w-4" />
-                              </button>
+                                <DropdownMenuItem icon={<Copy size={16} />} disabled={rowBusy} onSelect={() => void handleDuplicate(config)}>
+                                  Duplicate
+                                </DropdownMenuItem>
+                                <DropdownMenuSeparator />
+                                <DropdownMenuItem icon={<Ticket size={16} />} onSelect={() => handleLinkTicket(config)}>
+                                  Change / issue tickets
+                                </DropdownMenuItem>
+                                {!awaitingReview && (
+                                  <DropdownMenuItem icon={<GitPullRequest size={16} />} onSelect={() => setReviewsConfig(config)}>
+                                    Reviews &amp; comments
+                                  </DropdownMenuItem>
+                                )}
+                                <DropdownMenuSeparator />
+                                <DropdownMenuItem
+                                  icon={<Trash2 size={16} />}
+                                  tone="danger"
+                                  disabled={config.status !== 'DRAFT' || rowBusy}
+                                  description={config.status !== 'DRAFT' ? 'Only drafts can be deleted' : undefined}
+                                  onSelect={() => void handleDelete(config)}
+                                >
+                                  Delete
+                                </DropdownMenuItem>
+                              </DropdownMenu>
                             </div>
                           </td>
                         </tr>
                         {expanded && (
-                          <tr className="bg-gray-50 dark:bg-gray-900/30">
-                            <td colSpan={8} className="px-6 py-5">
+                          <tr className="max-xl:block bg-gray-50 dark:bg-gray-900/30">
+                            <td colSpan={8} className="px-6 py-5 max-sm:px-2">
                               <p className="mb-3 text-xs font-semibold uppercase tracking-wider text-gray-400 dark:text-gray-500">
                                 Pipeline stages
                               </p>
@@ -916,7 +962,7 @@ const AppPipelinePage: React.FC = () => {
         </div>
 
         {/* Pagination */}
-        {!isLoading && filteredConfigs.length > 0 && (
+        {!isLoading && !listError && filteredConfigs.length > 0 && (
           <Pagination
             page={page}
             pageSize={pageSize}
@@ -937,11 +983,21 @@ const AppPipelinePage: React.FC = () => {
       </div>
 
       {/* Approval submission dialog (shared platform component) */}
+      {rollbackDialog}
+      <DeployConfirmDialog
+        config={deployRequest}
+        key={deployRequest?.id ?? 'none'}
+        blockedReason={deployBlockedReason}
+        onCancel={() => setDeployRequest(null)}
+        onConfirm={id => void confirmDeploy(id)}
+      />
       <ApprovalSubmissionDialog
         isOpen={approvalConfig !== null}
         onClose={() => setApprovalConfig(null)}
         onSubmit={handleApprovalSubmit}
         configName={approvalConfig?.name ?? ''}
+        submitterId={currentUserId}
+        creatorId={approvalConfig?.createdBy?.id}
         fetchUsers={fetchUsers}
         fetchTags={fetchTags}
         initialSelectedEnvironments={approvalConfig?.tags?.map((t) => t.tagId) ?? []}
@@ -967,6 +1023,7 @@ const AppPipelinePage: React.FC = () => {
         onEdit={handleEdit}
         onDuplicate={handleDuplicate}
         onDeploy={handleDeploy}
+        onRollback={handleRollback}
         onDelete={handleDelete}
         onReviews={setReviewsConfig}
         onSubmitApproval={setApprovalConfig}
@@ -979,7 +1036,7 @@ const AppPipelinePage: React.FC = () => {
       <Modal
         isOpen={deployError !== null}
         onClose={() => setDeployError(null)}
-        title="Deployment failed"
+        title={deployError?.title ?? 'Deployment failed'}
         subtitle={
           deployError ? (
             <span className="text-xs text-gray-500 dark:text-gray-400">{deployError.name}</span>

@@ -1,3 +1,4 @@
+import { oktaConnectionRoutes } from './module/okta-connector/routes'
 import fastify from 'fastify';
 import cors from '@fastify/cors';
 import cookie from '@fastify/cookie';
@@ -326,6 +327,7 @@ server.register(configurationHistoryController, { prefix: '/api/configuration-hi
 server.register(configurationCanvasRoutes, { prefix: '/api/configuration-canvas' });
 server.register(ticketingRoutes, { prefix: '/api' }); // Ticket system (ServiceNow/Zendesk) — change & issue management
 server.register(pipelineRoutes, { prefix: '/api/pipeline' }); // Security-as-Code pipeline routes
+server.register(oktaConnectionRoutes, { prefix: '/api/apps' });
 server.register(appManagementRoutes, { prefix: '/api/apps' }); // App management routes
 server.register(sandboxRoutes, { prefix: '/api/sandboxes' }); // Developer sandbox routes (self-gates on platform.sandbox; off by default)
 

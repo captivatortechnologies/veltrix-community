@@ -1,5 +1,8 @@
+import { usePermissions } from '../../hooks/usePermissions';
 import React, { useState, useEffect, useCallback } from 'react';
-import { Copy, Key, Shield } from 'lucide-react';
+import { KeyDirectory } from './KeyDirectory';
+import { useConfirmDialog } from '../../components/shared/ConfirmationDialog';
+import { Copy, Key } from 'lucide-react';
 import { useToast } from '../../components/shared/Toast';
 import { getApiKeys, createApiKey, deleteApiKey, type ApiKey } from '../../services/apiKeyService';
 import { getRoles } from '../../services/userService';
@@ -21,7 +24,36 @@ const EXPIRATION_DAYS: Record<string, number | null> = {
  * value is shown exactly once.
  */
 const KeysTokenPage: React.FC = () => {
+  const { hasPermission, isLoading, isError, refetch } = usePermissions();
+  if (isLoading) return <p role="status">Checking access…</p>;
+  if (isError) return (
+    <div role="alert">Could not check your permissions. <button type="button" className="underline" onClick={() => void refetch()}>Try again</button></div>
+  );
+  if (!hasPermission('apiKey', 'read')) return <KeyAccessNotice />;
+  const canWrite = hasPermission('apiKey', 'write');
+  return <KeyManager key={String(canWrite)} canWrite={canWrite} />;
+};
+
+function KeyAccessNotice() {
+  return (
+    <div className="mx-auto max-w-6xl space-y-5 text-content-primary">
+      <h1 className="text-2xl font-semibold">API Keys &amp; Tokens</h1>
+      <section className="flex items-start gap-4 rounded-xl border border-border bg-surface-raised p-5">
+        <Key className="mt-1 h-5 w-5 shrink-0" aria-hidden="true" />
+        <div>
+          <h2 className="font-semibold">API key access required</h2>
+          <p className="mt-1 max-w-xl text-sm leading-6 text-content-secondary">Your role cannot view organization API keys. If you need to review keys, ask an organization administrator for API key read permission.</p>
+          <a className="mt-4 inline-block text-sm font-medium underline" href="/settings">Back to settings</a>
+        </div>
+      </section>
+    </div>
+  );
+}
+
+const KeyManager: React.FC<{ canWrite: boolean }> = ({ canWrite }) => {
+  const [denied, setDenied] = useState(false);
   const toast = useToast();
+  const { confirm } = useConfirmDialog();
   const [apiKeys, setApiKeys] = useState<ApiKey[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -40,7 +72,13 @@ const KeysTokenPage: React.FC = () => {
     try {
       setApiKeys(await getApiKeys());
     } catch (e) {
-      setError(e instanceof Error ? e.message : 'Failed to load API keys');
+      if ((e as { response?: { status?: number } })?.response?.status === 403) {
+        setApiKeys([]);
+        setNewKey(null);
+        setDenied(true);
+      } else {
+        setError(e instanceof Error ? e.message : 'Failed to load API keys');
+      }
     } finally {
       setLoading(false);
     }
@@ -53,14 +91,19 @@ const KeysTokenPage: React.FC = () => {
   // Roles power the required "Access role" selector — a key's permissions are
   // governed by the RBAC role it's bound to.
   useEffect(() => {
+    if (!canWrite) return;
     getRoles()
       .then(setRoles)
       .catch(() => setRoles([]));
-  }, []);
+  }, [canWrite]);
 
-  const copyToClipboard = (text: string) => {
-    navigator.clipboard.writeText(text);
-    toast.success('Copied to clipboard!');
+  const copyToClipboard = async (text: string) => {
+    try {
+      await navigator.clipboard.writeText(text);
+      toast.success('Key copied');
+    } catch {
+      toast.error('Could not copy. Select the key and copy it manually.');
+    }
   };
 
   const handleCreateKey = async () => {
@@ -103,7 +146,7 @@ const KeysTokenPage: React.FC = () => {
   };
 
   const handleDeleteKey = async (id: string) => {
-    if (!confirm('Are you sure you want to delete this key? This action cannot be undone.')) {
+    if (!await confirm({ title: 'Delete API key', message: `Delete “${apiKeys.find(key => key.id === id)?.name}”? Integrations using it will lose access.`, confirmText: 'Delete', variant: 'danger' })) {
       return;
     }
     try {
@@ -115,24 +158,13 @@ const KeysTokenPage: React.FC = () => {
     }
   };
 
-  const formatDate = (dateString: string | null) => {
-    if (!dateString) return 'Never';
 
-    const date = new Date(dateString);
-    return new Intl.DateTimeFormat('en-US', {
-      year: 'numeric',
-      month: 'short',
-      day: 'numeric',
-      hour: '2-digit',
-      minute: '2-digit',
-    }).format(date);
-  };
-
+  if (denied) return <KeyAccessNotice />;
   return (
-    <div className="bg-white dark:bg-gray-800 shadow rounded-lg p-6">
-      <div className="flex justify-between items-center mb-6">
+    <div className="mx-auto max-w-6xl [overflow-wrap:anywhere]">
+      <div className="flex flex-wrap justify-between items-center gap-3 mb-4">
         <h1 className="text-2xl font-bold">API Keys & Tokens</h1>
-        {!isCreating && !newKey && (
+        {canWrite && !isCreating && !newKey && (
           <button
             onClick={() => setIsCreating(true)}
             className="bg-amber-500 hover:bg-amber-600 text-amber-950 px-4 py-2 rounded flex items-center"
@@ -154,12 +186,10 @@ const KeysTokenPage: React.FC = () => {
 
           <div className="space-y-4">
             <div>
-              <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">
-                Key Name
-              </label>
+              <label htmlFor="key-Name" className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">Key Name</label>
               <input
                 type="text"
-                value={newKeyName}
+                id="key-Name" value={newKeyName}
                 onChange={(e) => setNewKeyName(e.target.value)}
                 placeholder="e.g., Production API Key"
                 className="w-full px-3 py-2 border rounded text-gray-900 bg-white dark:bg-gray-800 dark:border-gray-600 dark:text-white"
@@ -198,11 +228,9 @@ const KeysTokenPage: React.FC = () => {
             </div>
 
             <div>
-              <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">
-                Access Role
-              </label>
+              <label htmlFor="key-RoleId" className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">Access Role</label>
               <select
-                value={newKeyRoleId}
+                id="key-RoleId" value={newKeyRoleId}
                 onChange={(e) => setNewKeyRoleId(e.target.value)}
                 className="w-full px-3 py-2 border rounded text-gray-900 bg-white dark:bg-gray-800 dark:border-gray-600 dark:text-white"
                 required
@@ -220,11 +248,9 @@ const KeysTokenPage: React.FC = () => {
             </div>
 
             <div>
-              <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">
-                Expiration
-              </label>
+              <label htmlFor="key-Expiration" className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">Expiration</label>
               <select
-                value={newKeyExpiration}
+                id="key-Expiration" value={newKeyExpiration}
                 onChange={(e) => setNewKeyExpiration(e.target.value)}
                 className="w-full px-3 py-2 border rounded text-gray-900 bg-white dark:bg-gray-800 dark:border-gray-600 dark:text-white"
               >
@@ -279,7 +305,7 @@ const KeysTokenPage: React.FC = () => {
               <button
                 onClick={() => copyToClipboard(newKey.key)}
                 className="ml-2 p-2 text-amber-700 dark:text-amber-400 hover:text-amber-800 dark:hover:text-amber-300"
-                title="Copy to clipboard"
+                aria-label="Copy key to clipboard" title="Copy to clipboard"
               >
                 <Copy className="h-5 w-5" />
               </button>
@@ -311,93 +337,9 @@ const KeysTokenPage: React.FC = () => {
       ) : loading ? (
         <div className="text-center py-8 text-gray-500 dark:text-gray-400">Loading API keys…</div>
       ) : apiKeys.length > 0 ? (
-        <div className="overflow-x-auto">
-          <table className="min-w-full divide-y divide-gray-200 dark:divide-gray-700">
-            <thead className="bg-gray-50 dark:bg-gray-700">
-              <tr>
-                <th scope="col" className="px-6 py-3 text-left text-xs font-medium text-gray-500 dark:text-gray-300 uppercase tracking-wider">
-                  Name
-                </th>
-                <th scope="col" className="px-6 py-3 text-left text-xs font-medium text-gray-500 dark:text-gray-300 uppercase tracking-wider">
-                  Type
-                </th>
-                <th scope="col" className="px-6 py-3 text-left text-xs font-medium text-gray-500 dark:text-gray-300 uppercase tracking-wider">
-                  Role
-                </th>
-                <th scope="col" className="px-6 py-3 text-left text-xs font-medium text-gray-500 dark:text-gray-300 uppercase tracking-wider">
-                  Key
-                </th>
-                <th scope="col" className="px-6 py-3 text-left text-xs font-medium text-gray-500 dark:text-gray-300 uppercase tracking-wider">
-                  Created
-                </th>
-                <th scope="col" className="px-6 py-3 text-left text-xs font-medium text-gray-500 dark:text-gray-300 uppercase tracking-wider">
-                  Last Used
-                </th>
-                <th scope="col" className="px-6 py-3 text-left text-xs font-medium text-gray-500 dark:text-gray-300 uppercase tracking-wider">
-                  Expires
-                </th>
-                <th scope="col" className="px-6 py-3 text-right text-xs font-medium text-gray-500 dark:text-gray-300 uppercase tracking-wider">
-                  Actions
-                </th>
-              </tr>
-            </thead>
-            <tbody className="bg-white dark:bg-gray-800 divide-y divide-gray-200 dark:divide-gray-700">
-              {apiKeys.map((key) => (
-                <tr key={key.id}>
-                  <td className="px-6 py-4 whitespace-nowrap text-sm font-medium text-gray-900 dark:text-gray-100">
-                    {key.name}
-                  </td>
-                  <td className="px-6 py-4 whitespace-nowrap text-sm text-gray-500 dark:text-gray-400">
-                    <span className={`inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium ${
-                      key.type === 'admin'
-                        ? 'bg-purple-100 text-purple-800 dark:bg-purple-900 dark:text-purple-300'
-                        : 'bg-green-100 text-green-800 dark:bg-green-900 dark:text-green-300'
-                    }`}>
-                      {key.type === 'admin' ? (
-                        <>
-                          <Shield className="h-3 w-3 mr-1" />
-                          Admin
-                        </>
-                      ) : (
-                        <>
-                          <Key className="h-3 w-3 mr-1" />
-                          {key.type === 'webhook' ? 'Webhook' : 'API'}
-                        </>
-                      )}
-                    </span>
-                  </td>
-                  <td className="px-6 py-4 whitespace-nowrap text-sm text-gray-500 dark:text-gray-400">
-                    {key.roleName || '—'}
-                  </td>
-                  <td className="px-6 py-4 whitespace-nowrap text-sm text-gray-500 dark:text-gray-400 font-mono">
-                    {key.key}
-                  </td>
-                  <td className="px-6 py-4 whitespace-nowrap text-sm text-gray-500 dark:text-gray-400">
-                    {formatDate(key.createdAt)}
-                  </td>
-                  <td className="px-6 py-4 whitespace-nowrap text-sm text-gray-500 dark:text-gray-400">
-                    {formatDate(key.lastUsed)}
-                  </td>
-                  <td className="px-6 py-4 whitespace-nowrap text-sm text-gray-500 dark:text-gray-400">
-                    {key.expiresAt ? formatDate(key.expiresAt) : 'Never'}
-                  </td>
-                  <td className="px-6 py-4 whitespace-nowrap text-right text-sm font-medium">
-                    <button
-                      onClick={() => void handleDeleteKey(key.id)}
-                      className="text-red-600 hover:text-red-900 dark:text-red-400 dark:hover:text-red-300"
-                    >
-                      Delete
-                    </button>
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
+        <KeyDirectory keys={apiKeys} onDelete={canWrite ? handleDeleteKey : undefined} />
       ) : (
-        <div className="text-center py-8 text-gray-500 dark:text-gray-400">
-          No API keys found. Click "Create New Key" to get started.
-        </div>
+        <p className="rounded-xl border border-border bg-surface-raised p-6 text-sm">No API keys found.</p>
       )}
     </div>
   );

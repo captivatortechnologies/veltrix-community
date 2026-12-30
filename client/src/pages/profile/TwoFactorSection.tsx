@@ -94,10 +94,10 @@ export const TwoFactorSection: React.FC<TwoFactorSectionProps> = ({ enabled, onS
     'dark:text-white focus:outline-none focus:ring-amber-500 focus:border-amber-500';
 
   return (
-    <div className="mb-6" data-testid="two-factor-section">
-      <div className="flex items-center justify-between">
+    <div className="min-w-0 [overflow-wrap:anywhere]" data-testid="two-factor-section">
+      <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h3 className="font-medium flex items-center gap-2">
+          <h3 className="font-medium flex flex-wrap items-center gap-2">
             Two-Factor Authentication
             {enabled && (
               <span className="inline-flex items-center gap-1 rounded-full bg-green-100 dark:bg-green-900/40 px-2 py-0.5 text-xs font-semibold text-green-700 dark:text-green-300">

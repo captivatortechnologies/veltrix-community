@@ -1,3 +1,4 @@
+import { startCollectorDiagnostics, stopCollectorDiagnostics } from './pipeline-engine/collector-runtime'
 // ========================================================================
 // Platform Bootstrap
 //
@@ -155,6 +156,8 @@ export async function initializePlatform(): Promise<void> {
   // turns that into the "skipped" warning this code already intends to emit.
   try {
     await withBootTimeout(jobRunner.initialize(), 'JobRunner initialization')
+    const {runPlan}=await import('./pipeline-engine/deployment-plan')
+    jobRunner.registerQueueWorker('pipeline-plan',job=>runPlan(job,prisma,pipelineService!))
     loggerService.info('[Platform] JobRunner initialized')
 
     // 9b. Sandbox TTL cleanup (only when the sandbox feature is enabled). The
@@ -191,6 +194,7 @@ export async function initializePlatform(): Promise<void> {
   }
 
   initialized = true
+  startCollectorDiagnostics()
   loggerService.info('[Platform] Core services initialized')
 }
 
@@ -215,6 +219,7 @@ export async function registerAppRoutesWithServer(fastify: FastifyInstance): Pro
 }
 
 export async function shutdownPlatform(): Promise<void> {
+  stopCollectorDiagnostics()
   if (jobRunner) {
     await jobRunner.shutdown()
   }

@@ -1,3 +1,4 @@
+import { Sparkles as AIIcon } from 'lucide-react'
 import React, { useId, useState } from 'react';
 import { useLocation } from 'react-router-dom';
 import { useFeatureFlags } from '../../contexts/FeatureFlagContext';
@@ -23,6 +24,10 @@ import {
   FlaskConical,
   Network,
   Ticket,
+  Mail,
+  Cloud,
+  Radio,
+  Activity,
 } from 'lucide-react';
 import SidebarNavItem from './sidebar/SidebarNavItem';
 import { useSidebarCollapse } from './sidebar/useSidebarCollapse';
@@ -51,6 +56,11 @@ const SETTINGS_ROUTES = [
   '/settings/organization',
   '/settings/keys-token',
   '/settings/connectivity',
+  '/settings/email',
+  '/settings/cloud-accounts',
+  '/settings/remote-access',
+  '/settings/drift-detection',
+  '/settings/ai',
   '/settings/ticketing',
   '/settings/logs',
   '/access-control',
@@ -298,6 +308,41 @@ const Sidebar: React.FC<SidebarProps> = ({ className = '' }) => {
                   icon={<Network size={16} aria-hidden="true" />}
                   label="Connectivity (ZTNA)"
                   isActive={isActive('/settings/connectivity')}
+                  indent
+                />
+                <SidebarNavItem
+                  to="/settings/email"
+                  icon={<Mail size={16} aria-hidden="true" />}
+                  label="Email (SMTP / SES)"
+                  isActive={isActive('/settings/email')}
+                  indent
+                />
+                <SidebarNavItem
+                  to="/settings/cloud-accounts"
+                  icon={<Cloud size={16} aria-hidden="true" />}
+                  label="Cloud Accounts"
+                  isActive={isActive('/settings/cloud-accounts')}
+                  indent
+                />
+                <SidebarNavItem
+                  to="/settings/remote-access"
+                  icon={<Radio size={16} aria-hidden="true" />}
+                  label="Remote Access"
+                  isActive={isActive('/settings/remote-access')}
+                  indent
+                />
+                <SidebarNavItem
+                  to="/settings/drift-detection"
+                  icon={<Activity size={16} aria-hidden="true" />}
+                  label="Drift Detection"
+                  isActive={isActive('/settings/drift-detection')}
+                  indent
+                />
+                <SidebarNavItem
+                  to="/settings/ai"
+                  icon={<AIIcon size={16} aria-hidden="true" />}
+                  label="AI"
+                  isActive={isActive('/settings/ai')}
                   indent
                 />
                 <SidebarNavItem

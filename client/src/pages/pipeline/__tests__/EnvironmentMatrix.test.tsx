@@ -1,5 +1,4 @@
 import React from 'react'
-import { vi, type Mock } from 'vitest'
 import { render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { MemoryRouter } from 'react-router-dom'
@@ -98,17 +97,19 @@ describe('EnvironmentMatrix', () => {
       expect(screen.getByText('Firewall Rules')).toBeTruthy()
     })
 
-    expect(screen.getByText('dev')).toBeTruthy()
-    expect(screen.getByText('staging')).toBeTruthy()
-    expect(screen.getByText('prod')).toBeTruthy()
+    expect(screen.getByRole('columnheader', { name: 'dev' })).toBeTruthy()
+    expect(screen.getByRole('columnheader', { name: 'staging' })).toBeTruthy()
+    expect(screen.getByRole('columnheader', { name: 'prod' })).toBeTruthy()
   })
 
-  it('shows Live for SUCCEEDED deployments', async () => {
+  it('shows Succeeded and links to run details for SUCCEEDED deployments', async () => {
     ;(pipelineApi.getEnvironmentMatrix as Mock).mockResolvedValue(mockData)
     renderComponent()
 
     await waitFor(() => {
-      expect(screen.getByText('Live')).toBeTruthy()
+      const link = screen.getByRole('link', { name: /View deployment of Firewall Rules in dev, SUCCEEDED/i })
+      expect(link.getAttribute('href')).toBe('/pipeline?deploymentId=d1')
+      expect(link.textContent).toContain('Succeeded')
     })
   })
 

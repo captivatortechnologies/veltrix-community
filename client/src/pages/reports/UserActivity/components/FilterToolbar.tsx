@@ -14,11 +14,12 @@ const FilterToolbar: React.FC<FilterToolbarProps> = ({ users, tabState, setTabSt
   const { userFilter, activeOnly, dateRange, activeTab } = tabState;
 
   return (
-    <div className="flex items-center space-x-2">
+    <div className="flex min-w-0 flex-wrap items-center gap-2">
       <select
+        aria-label="Filter by user"
         value={userFilter}
         onChange={(e) => setTabState('userFilter', e.target.value)}
-        className="px-3 py-1 border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-700 rounded-md text-sm text-gray-700 dark:text-gray-200"
+        className="min-h-10 max-w-full px-3 py-1 border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-700 rounded-md text-sm text-gray-700 dark:text-gray-200"
       >
         <option value="">All Users</option>
         {users.map(user => (
@@ -27,9 +28,10 @@ const FilterToolbar: React.FC<FilterToolbarProps> = ({ users, tabState, setTabSt
       </select>
       
       <select
+        aria-label="Date range"
         value={dateRange}
         onChange={(e) => setTabState('dateRange', e.target.value as '24h' | '7d' | '30d' | 'all')}
-        className="px-3 py-1 border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-700 rounded-md text-sm text-gray-700 dark:text-gray-200"
+        className="min-h-10 max-w-full px-3 py-1 border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-700 rounded-md text-sm text-gray-700 dark:text-gray-200"
       >
         <option value="24h">Last 24 Hours</option>
         <option value="7d">Last 7 Days</option>

@@ -1,5 +1,6 @@
 import React from 'react'
-import { Loader2, Rocket, SearchCheck, ShieldCheck } from 'lucide-react'
+import { Rocket, SearchCheck, ShieldCheck } from 'lucide-react'
+import { Spinner } from '@/components/shared/Spinner'
 import { Button } from '@/components/shared/Button'
 import { Badge, type BadgeVariant } from '@/components/shared/Badge'
 import { Alert } from '@/components/shared/Alert'
@@ -16,6 +17,8 @@ export interface ConfigDriftPanelProps {
   error: string | null
   checking: boolean
   busy: { id: string; action: 'correct' | 'acknowledge' } | null
+  lastDriftCheckAt?: string | null
+  canWrite?: boolean
   onCheckNow: () => Promise<void>
   onCorrect: (record: DriftRecord) => Promise<void>
   onAcknowledge: (record: DriftRecord) => Promise<void>
@@ -46,21 +49,24 @@ export const ConfigDriftPanel: React.FC<ConfigDriftPanelProps> = ({
   onCheckNow,
   onCorrect,
   onAcknowledge,
+  lastDriftCheckAt,
+  canWrite = false,
 }) => {
-  const inSync = !loading && !error && unresolved.length === 0
+  const checkedTime = lastDriftCheckAt ? Date.parse(lastDriftCheckAt) : NaN
+  const inSync = !loading && !checking && !error && Number.isFinite(checkedTime) && unresolved.length === 0
 
   return (
-    <div className="space-y-4">
-      <div className="flex flex-wrap items-center justify-between gap-3">
+    <div className="space-y-4 [overflow-wrap:anywhere]">
+      <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border bg-surface p-4">
         <div>
-          {loading ? null : inSync ? (
-            <span className="inline-flex items-center gap-2 text-sm font-medium text-green-700 dark:text-green-300">
+          {loading ? null : checking ? <span role="status">Checking live targets…</span> : inSync ? (
+            <span className="inline-flex items-center gap-2 text-sm font-medium text-success">
               <ShieldCheck className="h-5 w-5" /> In sync
             </span>
           ) : (
             <div className="flex flex-wrap items-center gap-2">
-              <span className="text-sm font-medium text-gray-700 dark:text-gray-200">
-                {unresolved.length} unresolved
+              <span className="text-sm font-medium text-content-secondary">
+                {unresolved.length ? unresolved.length + ' unresolved' : 'Verification pending'}
               </span>
               {(['critical', 'warning', 'info'] as DriftSeverity[]).map((severity) => {
                 const count = countBySeverity(unresolved, severity)
@@ -73,8 +79,11 @@ export const ConfigDriftPanel: React.FC<ConfigDriftPanelProps> = ({
               })}
             </div>
           )}
+          {!loading && !checking && !error && Number.isFinite(checkedTime) &&
+            <p className="mt-1 text-xs text-content-secondary">Checked {new Date(checkedTime).toLocaleString()}</p>}
         </div>
-        <Button
+        {canWrite && <Button
+          disabled={loading || !!busy}
           size="sm"
           variant="secondary"
           isLoading={checking}
@@ -83,21 +92,23 @@ export const ConfigDriftPanel: React.FC<ConfigDriftPanelProps> = ({
           onClick={() => void onCheckNow()}
         >
           Check drift now
-        </Button>
+        </Button>}
       </div>
 
       {error && <Alert variant="danger">{error}</Alert>}
 
       {loading ? (
-        <div className="flex items-center justify-center py-10" role="status" aria-label="Loading configuration drift">
-          <Loader2 className="h-5 w-5 animate-spin text-indigo-600" />
+        <div className="flex items-center justify-center py-10">
+          <Spinner size="sm" label="Loading configuration drift…" />
         </div>
-      ) : inSync ? (
+      ) : checking && !unresolved.length ? null : inSync ? (
         <EmptyState
-          icon={<ShieldCheck className="h-10 w-10 text-green-500" />}
+          icon={<ShieldCheck className="h-10 w-10 text-success" />}
           title="In sync — no drift detected"
           description="The deployed configuration matches the approved version."
         />
+      ) : unresolved.length === 0 ? (
+        <EmptyState title={error ? 'Drift status could not be verified' : 'Drift status has not been verified'} description="A successful check is required to confirm the live configuration matches the deployed version." />
       ) : (
         <ul className="space-y-3">
           {unresolved.map((record) => (
@@ -105,6 +116,7 @@ export const ConfigDriftPanel: React.FC<ConfigDriftPanelProps> = ({
               key={record.id}
               record={record}
               busyAction={busy?.id === record.id ? busy.action : null}
+              canWrite={canWrite && !checking && (!busy || busy.id === record.id)}
               onCorrect={() => void onCorrect(record)}
               onAcknowledge={() => void onAcknowledge(record)}
             />
@@ -120,6 +132,7 @@ interface ConfigDriftRecordCardProps {
   busyAction: 'correct' | 'acknowledge' | null
   onCorrect: () => void
   onAcknowledge: () => void
+  canWrite: boolean
 }
 
 const ConfigDriftRecordCard: React.FC<ConfigDriftRecordCardProps> = ({
@@ -127,10 +140,12 @@ const ConfigDriftRecordCard: React.FC<ConfigDriftRecordCardProps> = ({
   busyAction,
   onCorrect,
   onAcknowledge,
+  canWrite,
 }) => {
   const style = DRIFT_SEVERITY_CONFIG[record.severity]
   const Icon = style.icon
   const anyBusy = busyAction !== null
+  const acknowledged = Boolean(record.acknowledgedAt || record.resolvedAction === 'acknowledged')
 
   return (
     <li className={`rounded-lg border ${style.borderColor} ${style.bgColor} p-4`}>
@@ -147,13 +162,14 @@ const ConfigDriftRecordCard: React.FC<ConfigDriftRecordCardProps> = ({
                 {record.component?.hostname ?? 'Unknown component'}
               </Badge>
             </div>
-            <p className="mt-0.5 text-xs text-gray-500 dark:text-gray-400">
+            <p className="mt-0.5 text-xs text-content-tertiary">
               Detected {new Date(record.detectedAt).toLocaleString()}
+              {acknowledged && ' · Acknowledged, awaiting correction'}
             </p>
           </div>
         </div>
-        <div className="flex flex-shrink-0 items-center gap-2">
-          <Button
+        {canWrite && <div className="flex flex-wrap items-center gap-2">
+          {!acknowledged && <Button
             size="sm"
             variant="secondary"
             disabled={anyBusy}
@@ -161,7 +177,7 @@ const ConfigDriftRecordCard: React.FC<ConfigDriftRecordCardProps> = ({
             onClick={onAcknowledge}
           >
             Acknowledge
-          </Button>
+          </Button>}
           <Button
             size="sm"
             variant="danger"
@@ -173,10 +189,10 @@ const ConfigDriftRecordCard: React.FC<ConfigDriftRecordCardProps> = ({
           >
             Correct
           </Button>
-        </div>
+        </div>}
       </div>
 
-      <div className="mt-3 border-t border-gray-200 pt-3 dark:border-gray-700">
+      <div className="mt-3 border-t border-border pt-3">
         <DriftDiffTable diffs={record.diffs} />
       </div>
     </li>

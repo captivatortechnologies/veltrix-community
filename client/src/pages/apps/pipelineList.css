@@ -1,0 +1,63 @@
+/* The two sidebars can leave a desktop viewport with less than 900px for the pipeline. */
+.app-pipeline-list {
+  container: pipeline-list / inline-size;
+}
+.app-pipeline-list .pipeline-item > td {
+  overflow-wrap: anywhere;
+}
+
+@container pipeline-list (max-width: 74rem) {
+  .app-pipeline-list table, .app-pipeline-list tbody,
+  .app-pipeline-list tbody > tr:not(.pipeline-item), .app-pipeline-list td[colspan] {
+    display: block;
+    width: 100%;
+  }
+  /* The sort selector above the list stays visible at every width. */
+  .app-pipeline-list thead { display: none; }
+  .app-pipeline-list .pipeline-item {
+    display: grid;
+    grid-template-columns: 1.75rem minmax(0,1fr) auto auto auto minmax(9rem, .55fr);
+    grid-template-areas: "expand title title title title state"
+                         ". kind version environment date date"
+                         ". actions actions actions actions actions";
+    align-items: center;
+    gap: .85rem .75rem;
+    padding: 1.15rem;
+  }
+  .app-pipeline-list .pipeline-item > td {
+    display: block;
+    min-width: 0;
+    padding: 0;
+    margin: 0;
+  }
+  .app-pipeline-list .pipeline-item > td:nth-child(1) { grid-area: expand; }
+  .app-pipeline-list .pipeline-item > td:nth-child(2) { grid-area: title; }
+  .app-pipeline-list .pipeline-item > td:nth-child(3) { grid-area: kind; }
+  .app-pipeline-list .pipeline-item > td:nth-child(4) { grid-area: state; }
+  .app-pipeline-list .pipeline-item > td:nth-child(5) { grid-area: version; }
+  .app-pipeline-list .pipeline-item > td:nth-child(6) { grid-area: environment; }
+  .app-pipeline-list .pipeline-item > td:nth-child(7) { grid-area: date; text-align: right; }
+  .app-pipeline-list .pipeline-item > td:nth-child(8) { grid-area: actions; }
+  .app-pipeline-list .pipeline-item > td:nth-child(7) > span { display: inline; }
+  .app-pipeline-list .pipeline-inline-meta { display: none; }
+  .app-pipeline-list .pipeline-item button { max-width: 100%; }
+  @container pipeline-list (min-width: 48rem) {
+    .app-pipeline-list .pipeline-item {
+      grid-template-columns: 1.75rem auto auto minmax(0,1fr) minmax(10rem, .7fr) minmax(14rem,auto);
+      grid-template-areas: "expand title title title state actions"
+                           ". kind version environment date actions";
+    }
+  }
+  @container pipeline-list (max-width: 40rem) {
+    .app-pipeline-list .pipeline-item {
+      grid-template-columns: 1.75rem minmax(0,1fr) auto;
+      grid-template-areas: "expand title title"
+                           "kind kind version"
+                           "environment environment environment"
+                           "state state date"
+                           "actions actions actions";
+      padding: .875rem;
+    }
+    .app-pipeline-list .pipeline-item > td:nth-child(8) > div { flex-wrap: wrap; justify-content: flex-start; }
+  }
+}

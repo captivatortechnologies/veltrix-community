@@ -10,7 +10,7 @@
 //   — the config type's default values (defaults.yaml) parsed to JSON, or an
 //     empty object when the manifest declares no defaults.
 //
-// AUTH: verifyToken (unlike the client-bundle/branding routes, which are
+// AUTH: verifyAuthOrApiKey (unlike the client-bundle/branding routes, which are
 // intentionally unauthenticated because browser <script>/<img> loads cannot
 // attach a Bearer header). These are consumed by an authFetch that always
 // carries the platform's Authorization: Bearer header.
@@ -31,7 +31,7 @@ import * as fs from 'fs'
 import * as path from 'path'
 import { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify'
 import * as yaml from 'js-yaml'
-import { verifyToken } from '../../middlewares/authMiddleware'
+import { verifyAuthOrApiKey } from '../../middlewares/apiKeyMiddleware'
 import { hasAppPermission } from './app-route-registrar'
 import { loggerService } from '../../module/logger/logger.service'
 import { getAppRegistry } from '../platform-bootstrap'
@@ -169,12 +169,12 @@ async function ensureConfigTypeReadPermission(
 export function registerAppConfigTemplateRoutes(fastify: FastifyInstance): void {
   fastify.get(
     '/:appId/config-types/:configTypeId/canvas',
-    { preHandler: [verifyToken, ensureConfigTypeReadPermission] },
+    { preHandler: [verifyAuthOrApiKey, ensureConfigTypeReadPermission] },
     makeConfigTemplateHandler('canvas'),
   )
   fastify.get(
     '/:appId/config-types/:configTypeId/defaults',
-    { preHandler: [verifyToken, ensureConfigTypeReadPermission] },
+    { preHandler: [verifyAuthOrApiKey, ensureConfigTypeReadPermission] },
     makeConfigTemplateHandler('defaults'),
   )
 }

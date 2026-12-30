@@ -9,7 +9,7 @@ const ProfileSettingsPage: React.FC = () => {
   const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [successMessage, setSuccessMessage] = useState<string | null>(null);
-  
+
   // Password change state
   const [currentPassword, setCurrentPassword] = useState('');
   const [newPassword, setNewPassword] = useState('');
@@ -17,26 +17,38 @@ const ProfileSettingsPage: React.FC = () => {
   const [passwordError, setPasswordError] = useState<string | null>(null);
   const [passwordSuccess, setPasswordSuccess] = useState<string | null>(null);
 
+  const [retry, setRetry] = useState(0);
+  const [saved, setSaved] = useState<UserSettings['notifications']>();
+  const [saving, setSaving] = useState(false);
+  const [changingPassword, setChangingPassword] = useState(false);
+
   useEffect(() => {
+    let active = true;
+    setError(null);
     const fetchSettings = async () => {
       setIsLoading(true);
       try {
         const settingsData = await getSettings();
+        if (!active) return;
+        setSaved(settingsData.notifications);
         setSettings(settingsData);
       } catch (err) {
         console.error('Error fetching settings:', err);
-        setError('Failed to load settings. Please try again later.');
+        if (active) setError('Failed to load settings. Please try again later.');
       } finally {
-        setIsLoading(false);
+        if (active) setIsLoading(false);
       }
     };
-    
-    fetchSettings();
-  }, []);
+
+    void fetchSettings();
+    return () => { active = false; };
+  }, [retry]);
 
   const handleNotificationChange = (type: 'email' | 'browser' | 'mobile') => {
     if (!settings) return;
-    
+
+    setSuccessMessage(null);
+    setError(null);
     setSettings({
       ...settings,
       notifications: {
@@ -54,322 +66,181 @@ const ProfileSettingsPage: React.FC = () => {
   };
 
   const handleSaveSettings = async () => {
-    if (!settings) return;
-
-    setIsLoading(true);
+    if (!settings || saving) return;
+    setSaving(true);
+    setError(null);
+    setSuccessMessage(null);
     try {
-      await updateSettings({
-        notifications: settings.notifications
-      });
-      
-      setSuccessMessage('Settings updated successfully!');
-      
-      // Clear success message after 3 seconds
-      setTimeout(() => {
-        setSuccessMessage(null);
-      }, 3000);
-    } catch (err) {
-      console.error('Error updating settings:', err);
-      setError('Failed to update settings. Please try again.');
+      await updateSettings({ notifications: settings.notifications });
+      setSaved(settings.notifications);
+      setSuccessMessage('Notification preferences saved.');
+    } catch {
+      setError('Could not save preferences. Your changes are still here. Try again.');
     } finally {
-      setIsLoading(false);
+      setSaving(false);
     }
   };
 
   const handlePasswordChange = async (e: React.FormEvent) => {
     e.preventDefault();
-    
+    if (changingPassword) return;
+
     // Reset messages
     setPasswordError(null);
     setPasswordSuccess(null);
-    
+
     // Validate passwords
     if (!currentPassword) {
       setPasswordError('Current password is required');
       return;
     }
-    
+
     if (!newPassword) {
       setPasswordError('New password is required');
       return;
     }
-    
+
     if (newPassword.length < 8) {
       setPasswordError('New password must be at least 8 characters');
       return;
     }
-    
+
     if (newPassword !== confirmPassword) {
       setPasswordError('New passwords do not match');
       return;
     }
-    
-    setIsLoading(true);
+
+    setChangingPassword(true);
     try {
       await changePassword(currentPassword, newPassword);
-      
+
       setPasswordSuccess('Password changed successfully!');
-      
+
       // Clear form
       setCurrentPassword('');
       setNewPassword('');
       setConfirmPassword('');
-      
-      // Clear success message after 3 seconds
-      setTimeout(() => {
-        setPasswordSuccess(null);
-      }, 3000);
     } catch (err) {
       console.error('Error changing password:', err);
       setPasswordError('Failed to change password. Please try again.');
     } finally {
-      setIsLoading(false);
+      setChangingPassword(false);
     }
   };
 
-  if (isLoading && !settings) {
-    return (
-      <div className="flex justify-center items-center h-96">
-        <div className="animate-spin rounded-full h-12 w-12 border-t-2 border-b-2 border-amber-500"></div>
-      </div>
-    );
-  }
+  if (isLoading) return <p role="status">Loading account settings…</p>;
+  if (!settings) return (
+    <div role="alert" className="flex flex-wrap items-center gap-4 rounded-xl border border-border bg-surface-raised p-5">
+      {error || 'Could not load account settings.'}
+      <button type="button" className="min-h-10 px-3 font-medium underline" onClick={() => setRetry(value => value + 1)}>Retry</button>
+    </div>
+  );
 
-  if (error && !settings) {
-    return (
-      <div className="max-w-4xl mx-auto px-4 py-8">
-        <div className="bg-red-100 border-l-4 border-red-500 text-red-700 p-4 mb-6" role="alert">
-          <p>{error}</p>
-        </div>
-      </div>
-    );
-  }
-
-  if (!settings) {
-    return null;
-  }
+  const channels = ['email', 'browser', 'mobile'] as const;
+  const dirty = channels.some(channel => saved?.[channel] !== settings.notifications[channel]);
+  const card = 'min-w-0 scroll-mt-20 rounded-xl border border-border bg-surface-raised p-4 shadow-sm sm:p-6';
+  const link = 'inline-flex min-h-10 items-center gap-2 rounded-lg border border-border bg-surface-raised px-3 text-sm font-medium hover:bg-surface-hover';
 
   return (
-    <div className="max-w-4xl mx-auto px-4 py-8">
-      <h1 className="text-2xl font-bold mb-6">Account Settings</h1>
-      
-      {successMessage && (
-        <div className="bg-green-100 border-l-4 border-green-500 text-green-700 p-4 mb-6" role="alert">
-          <p>{successMessage}</p>
+    <div className="mx-auto max-w-6xl space-y-5 [overflow-wrap:anywhere]">
+      <header className="flex flex-wrap items-center justify-between gap-4">
+        <div>
+          <h1 className="text-2xl font-bold sm:text-3xl">Account Settings</h1>
+          <p className="mt-1 text-sm text-content-secondary">Manage sign-in security and notification preferences.</p>
         </div>
-      )}
-      
-      {error && (
-        <div className="bg-red-100 border-l-4 border-red-500 text-red-700 p-4 mb-6" role="alert">
-          <p>{error}</p>
+        <nav aria-label="Account shortcuts" className="flex flex-wrap gap-2">
+          <a href="/profile" className={link}><User size={16} aria-hidden />Profile</a>
+          <a href="#change-password" className={link}><Lock size={16} aria-hidden />Password</a>
+          <a href="#notification-preferences" className={link}><Bell size={16} aria-hidden />Notifications</a>
+        </nav>
+      </header>
+      <div className="grid items-start gap-5 xl:grid-cols-2">
+        <div className="min-w-0 space-y-5">
+          <section className={card}>
+            <h2 className="mb-4 text-lg font-semibold">Security Settings</h2>
+            <TwoFactorSection enabled={settings.twoFactorEnabled} onStatusChange={handleTwoFactorStatusChange} />
+          </section>
+          <section className={card} id="notification-preferences">
+            <h2 className="text-lg font-semibold">Notification Preferences</h2>
+            <p className="mt-2 text-sm text-content-secondary">Your choices are saved to your account, but they are not used to deliver notifications yet.</p>
+            <div className="my-4 divide-y divide-border border-y border-border">
+              {channels.map(channel => (
+                <label key={channel} className="flex min-h-12 cursor-pointer items-center justify-between gap-3 text-sm font-medium">
+                  {{ email: 'Email notifications', browser: 'Browser notifications', mobile: 'Mobile notifications' }[channel]}
+                  <input type="checkbox" className="h-5 w-5 accent-primary" disabled={saving}
+                    checked={settings.notifications[channel]} onChange={() => handleNotificationChange(channel)} />
+                </label>
+              ))}
+            </div>
+            {error && <p role="alert" className="mb-3 text-sm text-danger">{error}</p>}
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <span role="status" className="text-sm text-content-secondary">{dirty ? 'Unsaved changes' : successMessage}</span>
+              <button type="button" onClick={handleSaveSettings} disabled={!dirty || saving}
+                className="inline-flex min-h-10 items-center gap-2 rounded-lg bg-primary px-3 text-sm font-medium text-primary-foreground hover:bg-primary-hover disabled:opacity-60">
+                <Save size={16} aria-hidden />{saving ? 'Saving…' : 'Save Changes'}
+              </button>
+            </div>
+          </section>
         </div>
-      )}
-      
-      <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
-        {/* Sidebar */}
-        <div className="md:col-span-1">
-          <div className="bg-white dark:bg-gray-800 shadow-md rounded-lg p-4">
-            <div className="flex items-center space-x-3 p-3 bg-amber-50 dark:bg-amber-900 rounded-md">
-              <User className="h-5 w-5 text-amber-600" />
-              <span className="font-medium">Account</span>
-            </div>
-            <div className="mt-2">
-              <a 
-                href="/profile" 
-                className="flex items-center space-x-3 p-3 rounded-md hover:bg-gray-100 dark:hover:bg-gray-700"
-              >
-                <User className="h-5 w-5 text-gray-500 dark:text-gray-400" />
-                <span>Profile</span>
-              </a>
-              <a 
-                href="/profile/settings" 
-                className="flex items-center space-x-3 p-3 rounded-md bg-gray-100 dark:bg-gray-700"
-              >
-                <Lock className="h-5 w-5 text-gray-500 dark:text-gray-400" />
-                <span>Security & Password</span>
-              </a>
-              <a 
-                href="/profile/notifications" 
-                className="flex items-center space-x-3 p-3 rounded-md hover:bg-gray-100 dark:hover:bg-gray-700"
-              >
-                <Bell className="h-5 w-5 text-gray-500 dark:text-gray-400" />
-                <span>Notifications</span>
-              </a>
-            </div>
-          </div>
-        </div>
-        
-        {/* Main content */}
-        <div className="md:col-span-2">
-          {/* Security Settings */}
-          <div className="bg-white dark:bg-gray-800 shadow-md rounded-lg overflow-hidden mb-6">
-            <div className="border-b border-gray-200 dark:border-gray-700 px-6 py-4">
-              <h2 className="text-lg font-semibold">Security Settings</h2>
-            </div>
-            <div className="p-6">
-              <TwoFactorSection
-                enabled={settings.twoFactorEnabled}
-                onStatusChange={handleTwoFactorStatusChange}
+        <section className={card} id="change-password">
+          <h2 className="mb-4 text-lg font-semibold">Change Password</h2>
+          {passwordSuccess && <p role="status" className="mb-4 flex items-center gap-2 text-sm text-success"><Check size={16} aria-hidden />{passwordSuccess}</p>}
+          {passwordError && <p role="alert" className="mb-4 text-sm text-danger">{passwordError}</p>}
+          <form onSubmit={handlePasswordChange} onChange={() => { setPasswordSuccess(null); setPasswordError(null); }}>
+            <div className="mb-4">
+              <label htmlFor="current-password" className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">
+                Current Password
+              </label>
+              <input
+                id="current-password" autoComplete="current-password"
+                type="password"
+                value={currentPassword}
+                onChange={(e) => setCurrentPassword(e.target.value)}
+                className="block w-full min-h-11 px-3 py-2 border border-gray-300 dark:border-gray-600 rounded-md shadow-sm placeholder-gray-400 dark:placeholder-gray-500 bg-white dark:bg-gray-700 text-gray-900 dark:text-white focus:outline-none focus:ring-amber-500 focus:border-amber-500"
               />
+            </div>
 
+            <div className="mb-4">
+              <label htmlFor="new-password" className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">
+                New Password
+              </label>
+              <input
+                id="new-password" autoComplete="new-password"
+                type="password"
+                value={newPassword}
+                onChange={(e) => setNewPassword(e.target.value)}
+                className="block w-full min-h-11 px-3 py-2 border border-gray-300 dark:border-gray-600 rounded-md shadow-sm placeholder-gray-400 dark:placeholder-gray-500 bg-white dark:bg-gray-700 text-gray-900 dark:text-white focus:outline-none focus:ring-amber-500 focus:border-amber-500"
+              />
+              <p className="text-xs text-gray-500 dark:text-gray-400 mt-1">
+                Password must be at least 8 characters long
+              </p>
+            </div>
 
-              <div className="mb-6">
-                <div className="flex items-center justify-between">
-                  <div>
-                    <h3 className="font-medium">Notification Preferences</h3>
-                    <p className="text-sm text-gray-500 dark:text-gray-400 mt-1">
-                      Manage how you receive notifications
-                    </p>
-                  </div>
-                </div>
-                
-                <div className="mt-4 space-y-3">
-                  <div className="flex items-center">
-                    <input
-                      type="checkbox"
-                      id="email-notifications"
-                      checked={settings.notifications.email}
-                      onChange={() => handleNotificationChange('email')}
-                      className="h-4 w-4 text-amber-700 border-gray-300 rounded"
-                    />
-                    <label htmlFor="email-notifications" className="ml-2 block text-sm text-gray-700 dark:text-gray-300">
-                      Email Notifications
-                    </label>
-                  </div>
-                  
-                  <div className="flex items-center">
-                    <input
-                      type="checkbox"
-                      id="browser-notifications"
-                      checked={settings.notifications.browser}
-                      onChange={() => handleNotificationChange('browser')}
-                      className="h-4 w-4 text-amber-700 border-gray-300 rounded"
-                    />
-                    <label htmlFor="browser-notifications" className="ml-2 block text-sm text-gray-700 dark:text-gray-300">
-                      Browser Notifications
-                    </label>
-                  </div>
-                  
-                  <div className="flex items-center">
-                    <input
-                      type="checkbox"
-                      id="mobile-notifications"
-                      checked={settings.notifications.mobile}
-                      onChange={() => handleNotificationChange('mobile')}
-                      className="h-4 w-4 text-amber-700 border-gray-300 rounded"
-                    />
-                    <label htmlFor="mobile-notifications" className="ml-2 block text-sm text-gray-700 dark:text-gray-300">
-                      Mobile Notifications
-                    </label>
-                  </div>
-                </div>
-              </div>
-              
-              <div className="mb-6">
-                <div className="flex items-center justify-between">
-                  <div>
-                    <h3 className="font-medium">Session Management</h3>
-                    <p className="text-sm text-gray-500 dark:text-gray-400 mt-1">
-                      Manage your active sessions and sign out from other devices
-                    </p>
-                  </div>
-                  <button className="text-amber-700 dark:text-amber-400 hover:text-amber-800 dark:hover:text-amber-300 text-sm font-medium">
-                    Manage Sessions
-                  </button>
-                </div>
-              </div>
-              
-              <div className="flex justify-end">
-                <button
-                  onClick={handleSaveSettings}
-                  className="bg-amber-500 text-amber-950 hover:bg-amber-600 px-4 py-2 rounded-md flex items-center"
-                  disabled={isLoading}
-                >
-                  <Save size={16} className="mr-2" />
-                  Save Changes
-                </button>
-              </div>
+            <div className="mb-6">
+              <label htmlFor="confirm-password" className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">
+                Confirm New Password
+              </label>
+              <input
+                id="confirm-password" autoComplete="new-password"
+                type="password"
+                value={confirmPassword}
+                onChange={(e) => setConfirmPassword(e.target.value)}
+                className="block w-full min-h-11 px-3 py-2 border border-gray-300 dark:border-gray-600 rounded-md shadow-sm placeholder-gray-400 dark:placeholder-gray-500 bg-white dark:bg-gray-700 text-gray-900 dark:text-white focus:outline-none focus:ring-amber-500 focus:border-amber-500"
+              />
             </div>
-          </div>
-          
-          {/* Password Change */}
-          <div className="bg-white dark:bg-gray-800 shadow-md rounded-lg overflow-hidden">
-            <div className="border-b border-gray-200 dark:border-gray-700 px-6 py-4">
-              <h2 className="text-lg font-semibold">Change Password</h2>
+
+            <div className="flex justify-end">
+              <button
+                type="submit"
+                className="bg-amber-500 text-amber-950 hover:bg-amber-600 px-4 py-2 rounded-md flex items-center"
+                disabled={changingPassword}
+              >
+                <Lock size={16} className="mr-2" />
+                {changingPassword ? 'Changing…' : 'Change Password'}
+              </button>
             </div>
-            <div className="p-6">
-              {passwordSuccess && (
-                <div className="bg-green-100 border-l-4 border-green-500 text-green-700 p-4 mb-6" role="alert">
-                  <div className="flex items-center">
-                    <Check className="h-5 w-5 mr-2" />
-                    <p>{passwordSuccess}</p>
-                  </div>
-                </div>
-              )}
-              
-              {passwordError && (
-                <div className="bg-red-100 border-l-4 border-red-500 text-red-700 p-4 mb-6" role="alert">
-                  <p>{passwordError}</p>
-                </div>
-              )}
-              
-              <form onSubmit={handlePasswordChange}>
-                <div className="mb-4">
-                  <label htmlFor="current-password" className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">
-                    Current Password
-                  </label>
-                  <input
-                    id="current-password"
-                    type="password"
-                    value={currentPassword}
-                    onChange={(e) => setCurrentPassword(e.target.value)}
-                    className="block w-full px-3 py-2 border border-gray-300 dark:border-gray-600 rounded-md shadow-sm placeholder-gray-400 dark:placeholder-gray-500 bg-white dark:bg-gray-700 text-gray-900 dark:text-white focus:outline-none focus:ring-amber-500 focus:border-amber-500"
-                  />
-                </div>
-                
-                <div className="mb-4">
-                  <label htmlFor="new-password" className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">
-                    New Password
-                  </label>
-                  <input
-                    id="new-password"
-                    type="password"
-                    value={newPassword}
-                    onChange={(e) => setNewPassword(e.target.value)}
-                    className="block w-full px-3 py-2 border border-gray-300 dark:border-gray-600 rounded-md shadow-sm placeholder-gray-400 dark:placeholder-gray-500 bg-white dark:bg-gray-700 text-gray-900 dark:text-white focus:outline-none focus:ring-amber-500 focus:border-amber-500"
-                  />
-                  <p className="text-xs text-gray-500 dark:text-gray-400 mt-1">
-                    Password must be at least 8 characters long
-                  </p>
-                </div>
-                
-                <div className="mb-6">
-                  <label htmlFor="confirm-password" className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">
-                    Confirm New Password
-                  </label>
-                  <input
-                    id="confirm-password"
-                    type="password"
-                    value={confirmPassword}
-                    onChange={(e) => setConfirmPassword(e.target.value)}
-                    className="block w-full px-3 py-2 border border-gray-300 dark:border-gray-600 rounded-md shadow-sm placeholder-gray-400 dark:placeholder-gray-500 bg-white dark:bg-gray-700 text-gray-900 dark:text-white focus:outline-none focus:ring-amber-500 focus:border-amber-500"
-                  />
-                </div>
-                
-                <div className="flex justify-end">
-                  <button
-                    type="submit"
-                    className="bg-amber-500 text-amber-950 hover:bg-amber-600 px-4 py-2 rounded-md flex items-center"
-                    disabled={isLoading}
-                  >
-                    <Lock size={16} className="mr-2" />
-                    Change Password
-                  </button>
-                </div>
-              </form>
-            </div>
-          </div>
-        </div>
+          </form>
+        </section>
       </div>
     </div>
   );

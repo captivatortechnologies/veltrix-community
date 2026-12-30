@@ -92,6 +92,7 @@ describe('DeploymentOrchestrator.getTargetComponents', () => {
     // Only components whose type intersects componentTypes are targeted.
     expect(db.component.findMany).toHaveBeenCalledWith({
       where: { customerId: CUSTOMER, type: { hasSome: ['falcon-tenant'] } },
+      include: { tags: true },
     })
     expect(loggerService.warn).not.toHaveBeenCalled()
     expect(result).toEqual([
@@ -99,26 +100,26 @@ describe('DeploymentOrchestrator.getTargetComponents', () => {
     ])
   })
 
-  it('falls back to targeting all components (no type filter) and warns when the app cannot be resolved', async () => {
+  it('never expands an unregistered configuration to every component', async () => {
     const db = makeDb()
-    db.app.findUnique.mockResolvedValue(null) // slug not found -> no config type
-    db.component.findMany.mockResolvedValue([
-      { id: 'c1', hostname: 'h1', port: '22', type: ['server'], toolId: 't1' },
-      { id: 'c2', hostname: 'h2', port: '443', type: ['falcon-tenant'], toolId: 't2' },
-    ])
-
+    db.app.findUnique.mockResolvedValue(null)
     const orch = makeOrchestrator(db)
-    const result = await (orch as any).getTargetComponents({
-      customerId: CUSTOMER,
-      appId: 'unknown-app',
-      configTypeId: 'host-groups',
-    })
+    await expect((orch as any).getTargetComponents({
+      customerId: CUSTOMER, appId: 'unknown-app', configTypeId: 'host-groups',
+    })).rejects.toThrow('Cannot resolve deployment targets')
+    expect(db.component.findMany).not.toHaveBeenCalled()
+  })
 
-    // No config type resolved -> the type filter is omitted (all components).
-    expect(db.appConfigurationType.findFirst).not.toHaveBeenCalled()
-    expect(db.component.findMany).toHaveBeenCalledWith({ where: { customerId: CUSTOMER } })
-    expect(loggerService.warn).toHaveBeenCalledTimes(1)
-    expect(result).toHaveLength(2)
+  it('refuses a newer draft when the worker starts an older approved job', async () => {
+    const db = {
+      configurationCanvasHistory: { findUniqueOrThrow: jest.fn().mockResolvedValue({ version: 1 }) },
+      configurationCanvas: { findUniqueOrThrow: jest.fn().mockResolvedValue({ version: 2 }) },
+    }
+    const orch = makeOrchestrator(db as any)
+    await expect((orch as any).getCanvasSnapshot('canvas', 'history', true)).rejects.toThrow('version changed')
+    expect(db.configurationCanvasHistory.findUniqueOrThrow).toHaveBeenCalledWith({
+      where: { id: 'history', canvasId: 'canvas' },
+    })
   })
 })
 

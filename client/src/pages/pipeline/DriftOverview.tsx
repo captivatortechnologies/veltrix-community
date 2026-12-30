@@ -1,61 +1,79 @@
+import { useQuery } from '@tanstack/react-query'
+import { useSearchParams } from 'react-router-dom'
+import { getUser } from '@/services/authService'
+import { useDriftActions } from './useDriftActions'
+import { DRIFT_QUERY_KEY } from '../../components/shared/Pipeline/api/pipelineApi'
 import React, { useState, useEffect, useCallback } from 'react'
 import {
   AlertTriangle,
   RefreshCw,
   Filter,
   Shield,
-  Loader2,
   ChevronLeft,
   ChevronRight,
   SearchCheck,
 } from 'lucide-react'
 import PipelineNav from './PipelineNav'
-import {
-  DriftAlert,
-  pipelineApi,
-} from '../../components/shared/Pipeline'
+import { DRIFT_SEVERITY_CONFIG, DriftAlert, pipelineApi } from '../../components/shared/Pipeline'
 import type {
-  DriftRecord,
   DriftSeverity,
-  PaginatedResponse,
 } from '../../components/shared/Pipeline'
 import { useToast } from '../../components/shared/Toast'
+import { Spinner } from '../../components/shared/Spinner'
+import { DataState, PageHeader, type DataStatus } from './PipelineLayout'
+import { usePermissions } from '../../hooks/usePermissions'
+
+
 
 type ResolvedFilter = 'unresolved' | 'resolved' | 'all'
 
 const DriftOverview: React.FC = () => {
   const toast = useToast()
-  const [driftData, setDriftData] = useState<PaginatedResponse<DriftRecord> | null>(null)
-  const [loading, setLoading] = useState(true)
+  const actions = useDriftActions()
+  const [params, setParams] = useSearchParams()
+  const { hasPermission } = usePermissions()
+  const canWrite = hasPermission('configuration-canvas', 'write')
   const [checking, setChecking] = useState(false)
-  const [error, setError] = useState<string | null>(null)
-  const [resolvedFilter, setResolvedFilter] = useState<ResolvedFilter>('unresolved')
-  const [page, setPage] = useState(1)
-  const limit = 15
+  const status = params.get('status')
+  const resolvedFilter: ResolvedFilter = status === 'all' || status === 'resolved' ? status : 'unresolved'
+  const level = params.get('severity')
+  const severity = level === 'critical' || level === 'warning' || level === 'info' ? level : undefined
+  const page = Math.max(1, Math.min(1000000, Math.trunc(Number(params.get('page'))) || 1))
+  const { data: driftData, error, isFetching: loading, refetch } = useQuery({
+    queryKey: [...DRIFT_QUERY_KEY, getUser()?.customerId, 'list', resolvedFilter, severity, page],
+    staleTime: 0,
+    queryFn: () => pipelineApi.getDriftRecords({
+      isResolved: resolvedFilter === 'all' ? undefined : resolvedFilter === 'resolved',
+      severity, page, limit: 15,
+    }),
+    retry: false,
+  })
 
-  const fetchData = useCallback(async () => {
-    setLoading(true)
-    setError(null)
-    try {
-      const isResolved = resolvedFilter === 'all' ? undefined : resolvedFilter === 'resolved'
-      const result = await pipelineApi.getDriftRecords({ isResolved, page, limit })
-      setDriftData(result)
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to load drift data')
-    } finally {
-      setLoading(false)
-    }
-  }, [resolvedFilter, page])
+  const setPage = useCallback((next: number, replace = false) => {
+    const updated = new URLSearchParams(params)
+    if (next <= 1) updated.delete('page')
+    else updated.set('page', String(next))
+    setParams(updated, { replace })
+  }, [params, setParams])
 
+  const lastPage = driftData && Math.max(1, driftData.pagination.totalPages)
   useEffect(() => {
-    fetchData()
-  }, [fetchData])
+    if (lastPage && page > lastPage) setPage(lastPage, true)
+  }, [lastPage, page, setPage])
 
-  const handleCheckNow = useCallback(async () => {
+  const filterBy = (key: 'status' | 'severity', value?: string) => {
+    const updated = new URLSearchParams(params)
+    updated.delete('page')
+    if (value) updated.set(key, value)
+    else updated.delete(key)
+    setParams(updated)
+  }
+
+  const handleCheckNow = async () => {
     setChecking(true)
     try {
       const result = await pipelineApi.detectDrift()
-      await fetchData()
+      await actions.refresh()
       toast.success(
         `Checked — ${result.unresolved} unresolved drift record${result.unresolved !== 1 ? 's' : ''}.`,
       )
@@ -64,109 +82,89 @@ const DriftOverview: React.FC = () => {
     } finally {
       setChecking(false)
     }
-  }, [fetchData, toast])
-
-  const handleResolveDrift = async (driftId: string, action: string) => {
-    try {
-      await pipelineApi.resolveDrift(driftId, action)
-      await fetchData()
-    } catch (err) {
-      toast.error(err instanceof Error ? err.message : 'Failed to resolve drift')
-    }
   }
 
-  const handleFilterChange = (filter: ResolvedFilter) => {
-    setResolvedFilter(filter)
-    setPage(1)
-  }
-
-  // Count by severity
-  const countBySeverity = (severity: DriftSeverity) =>
-    driftData?.data.filter((d) => d.severity === severity).length ?? 0
-
-  if (error) {
-    return (
-      <div className="p-6">
-        <div className="bg-red-50 dark:bg-red-900/20 border border-red-200 dark:border-red-800 rounded-lg p-4 text-red-700 dark:text-red-300">
-          {error}
-        </div>
-      </div>
-    )
-  }
+  const recordsStatus: DataStatus = error
+    ? 'error'
+    : loading && !driftData
+      ? 'loading'
+      : driftData && driftData.data.length > 0
+        ? 'ready'
+        : 'empty'
 
   return (
     <div className="space-y-6">
       <PipelineNav />
-      {/* Header */}
-      <div className="flex items-center justify-between">
-        <div className="flex items-center gap-3">
-          <AlertTriangle className="w-7 h-7 text-amber-600" />
-          <div>
-            <h1 className="text-2xl font-bold text-gray-900 dark:text-white">
-              Configuration Drift
-            </h1>
-            <p className="text-sm text-gray-500 dark:text-gray-400">
-              Monitor and resolve configuration drift across environments
-            </p>
-          </div>
-        </div>
-        <div className="flex items-center gap-2">
-          <button
-            onClick={() => void handleCheckNow()}
-            disabled={checking}
-            className="flex items-center gap-2 px-3 py-2 text-sm font-medium text-amber-950 bg-amber-500 hover:bg-amber-600 disabled:opacity-60 rounded-lg transition-colors"
-          >
-            {checking ? (
-              <Loader2 className="w-4 h-4 animate-spin" />
-            ) : (
-              <SearchCheck className="w-4 h-4" />
+      <PageHeader
+        icon={<AlertTriangle className="w-7 h-7 text-warning" />}
+        title="Configuration Drift"
+        description="Monitor and resolve configuration drift across environments"
+        actions={
+          <>
+            {canWrite && (
+              <button
+                onClick={() => void handleCheckNow()}
+                disabled={checking || actions.busy}
+                className="flex items-center gap-2 px-3 py-2 text-sm font-medium text-primary-foreground bg-primary hover:bg-primary-hover disabled:opacity-60 rounded-lg transition-colors"
+              >
+                {checking ? (
+                  <Spinner size="sm" />
+                ) : (
+                  <SearchCheck className="w-4 h-4" aria-hidden="true" />
+                )}
+                Check drift now
+              </button>
             )}
-            Check drift now
-          </button>
-          <button
-            onClick={fetchData}
-            disabled={loading}
-            className="flex items-center gap-2 px-3 py-2 text-sm text-gray-600 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-gray-700 rounded-lg transition-colors"
-          >
-            <RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin' : ''}`} />
-            Refresh
-          </button>
-        </div>
-      </div>
+            <button
+              onClick={() => void refetch()}
+              disabled={loading}
+              className="flex items-center gap-2 px-3 py-2 text-sm text-content-secondary hover:bg-surface-hover rounded-lg transition-colors"
+            >
+              {loading ? (
+                <Spinner size="sm" />
+              ) : (
+                <RefreshCw className="w-4 h-4" aria-hidden="true" />
+              )}
+              Refresh
+            </button>
+          </>
+        }
+      />
 
       {/* Severity Summary */}
       {driftData && (
-        <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-          <SeverityCard
-            severity="critical"
-            count={countBySeverity('critical')}
-            color="red"
-          />
-          <SeverityCard
-            severity="warning"
-            count={countBySeverity('warning')}
-            color="yellow"
-          />
-          <SeverityCard
-            severity="info"
-            count={countBySeverity('info')}
-            color="blue"
-          />
+        <div className="space-y-2">
+          <p className="text-xs text-content-secondary">
+            {driftData.severityCounts ? 'Filter by severity across all pages' : 'Severity on this page'}
+          </p>
+          <div className="grid grid-cols-3 gap-2 sm:gap-4">
+            {(['critical', 'warning', 'info'] as const).map(level => (
+              <SeverityCard
+                key={level}
+                severity={level}
+                count={driftData.severityCounts?.[level] ?? driftData.data.filter(d => d.severity === level).length}
+                active={severity === level}
+                onSelect={driftData.severityCounts ? () => filterBy('severity', severity === level ? undefined : level) : undefined}
+              />
+            ))}
+          </div>
+          {severity && <button className="text-sm text-amber-800 dark:text-amber-400" onClick={() => filterBy('severity')}>Clear severity filter</button>}
         </div>
       )}
 
       {/* Filters */}
-      <div className="flex items-center gap-3">
-        <Filter className="w-4 h-4 text-gray-400" />
-        <div className="flex rounded-lg border border-gray-200 dark:border-gray-700 overflow-hidden">
+      <div className="flex flex-wrap items-center gap-3">
+        <Filter className="w-4 h-4 text-content-secondary" />
+        <div className="flex rounded-lg border border-border overflow-hidden">
           {(['unresolved', 'resolved', 'all'] as ResolvedFilter[]).map((f) => (
             <button
               key={f}
-              onClick={() => handleFilterChange(f)}
-              className={`px-4 py-2 text-sm font-medium capitalize transition-colors ${
+              aria-pressed={resolvedFilter === f}
+              onClick={() => filterBy('status', f)}
+              className={`px-2 sm:px-4 py-2 text-sm font-medium capitalize transition-colors ${
                 resolvedFilter === f
-                  ? 'bg-amber-500 text-amber-950'
-                  : 'bg-white dark:bg-gray-800 text-gray-600 dark:text-gray-300 hover:bg-gray-50 dark:hover:bg-gray-750'
+                  ? 'bg-primary text-primary-foreground'
+                  : 'bg-surface-raised text-content-secondary hover:bg-surface-hover'
               }`}
             >
               {f}
@@ -174,61 +172,61 @@ const DriftOverview: React.FC = () => {
           ))}
         </div>
         {driftData && (
-          <span className="text-sm text-gray-500 dark:text-gray-400">
+          <span className="text-sm text-content-secondary">
             {driftData.pagination.total} record{driftData.pagination.total !== 1 ? 's' : ''}
           </span>
         )}
       </div>
 
       {/* Drift Records */}
-      {loading && !driftData ? (
-        <div className="flex items-center justify-center h-48">
-          <Loader2 className="w-8 h-8 text-amber-600 animate-spin" />
-        </div>
-      ) : driftData && driftData.data.length > 0 ? (
-        <div className="space-y-3">
-          {driftData.data.map((drift) => (
-            <DriftAlert
-              key={drift.id}
-              drift={drift}
-              onResolve={handleResolveDrift}
-            />
-          ))}
-        </div>
-      ) : (
-        <div className="bg-green-50 dark:bg-green-900/20 border border-green-200 dark:border-green-800 rounded-lg p-8 text-center">
-          <Shield className="w-10 h-10 text-green-500 mx-auto mb-3" />
-          <p className="text-green-700 dark:text-green-300 font-medium text-lg">
-            {resolvedFilter === 'unresolved'
+      <DataState
+        status={recordsStatus}
+        error={error}
+        errorTitle="Drift records unavailable"
+        onRetry={() => void refetch()}
+        loadingLabel="Loading drift records"
+        empty={{
+          icon: <Shield size={40} aria-hidden="true" />,
+          title: severity ? 'No matching incidents' :
+            resolvedFilter === 'unresolved'
               ? 'No unresolved drift detected'
               : resolvedFilter === 'resolved'
                 ? 'No resolved drift records'
-                : 'No drift records found'}
-          </p>
-          <p className="text-sm text-green-600 dark:text-green-400 mt-1">
-            All deployed configurations match their approved versions
-          </p>
+                : 'No drift records found',
+          description:
+            'This list shows recorded incidents. Use a configuration’s Drift tab to view its latest verification status.',
+        }}
+      >
+        <div className="space-y-3">
+          {driftData?.data.map((drift) => (
+            <DriftAlert
+              key={drift.id}
+              drift={drift}
+              busy={actions.busy || checking}
+              onResolve={canWrite ? actions.resolve : undefined}
+            />
+          ))}
         </div>
-      )}
+      </DataState>
 
       {/* Pagination */}
       {driftData && driftData.pagination.totalPages > 1 && (
-        <div className="flex items-center justify-between">
-          <p className="text-sm text-gray-500 dark:text-gray-400">
+        <div className="flex flex-wrap gap-2 items-center justify-between">
+          <p className="text-sm text-content-secondary">
             Page {driftData.pagination.page} of {driftData.pagination.totalPages}
           </p>
           <div className="flex items-center gap-2">
             <button
-              onClick={() => setPage((p) => Math.max(1, p - 1))}
+              onClick={() => setPage(page - 1)}
               disabled={page <= 1}
-              className="flex items-center gap-1 px-3 py-1.5 text-sm border border-gray-200 dark:border-gray-700 rounded-lg disabled:opacity-50 disabled:cursor-not-allowed hover:bg-gray-50 dark:hover:bg-gray-750 text-gray-700 dark:text-gray-300"
+              className="flex items-center gap-1 px-3 py-1.5 text-sm border border-border rounded-lg disabled:opacity-50 disabled:cursor-not-allowed hover:bg-surface-hover text-content-secondary"
             >
               <ChevronLeft className="w-4 h-4" /> Previous
             </button>
             <button
-              onClick={() => setPage((p) => Math.min(driftData.pagination.totalPages, p + 1))}
+              onClick={() => setPage(page + 1)}
               disabled={page >= driftData.pagination.totalPages}
-              className="flex items-center gap-1 px-3 py-1.5 text-sm border border-gray-200 dark:border-gray-700 rounded-lg disabled:opacity-50 disabled:cursor-not-allowed hover:bg-gray-50 dark:hover:bg-gray-750 text-gray-700 dark:text-gray-300"
+              className="flex items-center gap-1 px-3 py-1.5 text-sm border border-border rounded-lg disabled:opacity-50 disabled:cursor-not-allowed hover:bg-surface-hover text-content-secondary"
             >
               Next <ChevronRight className="w-4 h-4" />
             </button>
@@ -242,43 +240,23 @@ const DriftOverview: React.FC = () => {
 interface SeverityCardProps {
   severity: DriftSeverity
   count: number
-  color: 'red' | 'yellow' | 'blue'
+  active: boolean
+  onSelect?: () => void
 }
 
-const colorClasses = {
-  red: {
-    bg: 'bg-red-50 dark:bg-red-900/20',
-    border: 'border-red-200 dark:border-red-800',
-    icon: 'text-red-500',
-    count: 'text-red-700 dark:text-red-300',
-    label: 'text-red-600 dark:text-red-400',
-  },
-  yellow: {
-    bg: 'bg-yellow-50 dark:bg-yellow-900/20',
-    border: 'border-yellow-200 dark:border-yellow-800',
-    icon: 'text-yellow-500',
-    count: 'text-yellow-700 dark:text-yellow-300',
-    label: 'text-yellow-600 dark:text-yellow-400',
-  },
-  blue: {
-    bg: 'bg-amber-50 dark:bg-amber-900/20',
-    border: 'border-amber-200 dark:border-amber-800',
-    icon: 'text-amber-600',
-    count: 'text-amber-700 dark:text-amber-300',
-    label: 'text-amber-700 dark:text-amber-400',
-  },
-}
-
-const SeverityCard: React.FC<SeverityCardProps> = ({ severity, count, color }) => {
-  const c = colorClasses[color]
+const SeverityCard: React.FC<SeverityCardProps> = ({ severity, count, active, onSelect }) => {
+  const style = DRIFT_SEVERITY_CONFIG[severity]
+  const Icon = style.icon
   return (
-    <div className={`${c.bg} border ${c.border} rounded-lg p-4 flex items-center gap-3`}>
-      <AlertTriangle className={`w-5 h-5 ${c.icon}`} />
+    <button type="button" disabled={!onSelect} aria-pressed={active} onClick={onSelect}
+      className={`${style.bgColor} border ${style.borderColor} rounded-xl p-2 sm:p-4 flex items-center gap-2 text-left ${active ? 'ring-2 ring-primary' : ''}`}
+    >
+      <Icon className={`hidden sm:block w-5 h-5 ${style.textColor}`} aria-hidden="true" />
       <div>
-        <p className={`text-2xl font-bold ${c.count}`}>{count}</p>
-        <p className={`text-xs capitalize ${c.label}`}>{severity}</p>
+        <p className={`text-2xl font-bold ${style.textColor}`}>{count}</p>
+        <p className={`text-xs ${style.textColor}`}>{style.label}</p>
       </div>
-    </div>
+    </button>
   )
 }
 

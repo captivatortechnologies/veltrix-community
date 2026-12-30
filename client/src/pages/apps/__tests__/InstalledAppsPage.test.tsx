@@ -219,6 +219,7 @@ describe('InstalledAppsPage', () => {
 
     await waitFor(() => {
       expect(screen.getByText('Network unreachable')).toBeInTheDocument()
+      expect(screen.queryByText('No apps installed yet')).toBeNull()
     })
   })
 
@@ -238,6 +239,8 @@ describe('InstalledAppsPage', () => {
 
     expect(screen.queryByText('Nimbus Ops')).not.toBeInTheDocument()
     expect(screen.getByText('Glacier Vault')).toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: 'Clear filters' }))
+    expect(screen.getByText('Nimbus Ops')).toBeInTheDocument()
   })
 
   it('FAILS CLOSED: hides a requiresPermission quick link when the caller is not authenticated (no permission source)', async () => {

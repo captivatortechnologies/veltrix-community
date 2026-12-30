@@ -1,4 +1,6 @@
+import { accessOnly } from '../okta-connector/tokens';
 import prisma from '../../db';
+import { cacheService } from '../../services/cache.service';
 import {
   CredentialCreateRequestType,
   CredentialUpdateRequestType,
@@ -52,7 +54,7 @@ export function decryptCredentialSecrets<
   return {
     ...cred,
     password: decryptSecret(cred.password) ?? cred.password,
-    apiToken: decryptSecret(cred.apiToken) ?? cred.apiToken,
+    apiToken: accessOnly(decryptSecret(cred.apiToken)) ?? cred.apiToken,
     certificate: decryptSecret(cred.certificate) ?? cred.certificate,
   };
 }
@@ -157,7 +159,7 @@ export const credentialService = {
     // legacy plaintext value, so this is safe for pre-existing rows.
     return credentials.map(cred => {
       const decryptedPassword = decryptSecret(cred.password);
-      const decryptedApiToken = decryptSecret(cred.apiToken);
+      const decryptedApiToken = accessOnly(decryptSecret(cred.apiToken));
       const decryptedCertificate = decryptSecret(cred.certificate);
 
       return {
@@ -239,7 +241,7 @@ export const credentialService = {
     // Decrypt secrets for the response. decryptSecret is a no-op for any legacy
     // plaintext value, so this is safe for pre-existing rows.
     const decryptedPassword = decryptSecret(credential.password);
-    const decryptedApiToken = decryptSecret(credential.apiToken);
+    const decryptedApiToken = accessOnly(decryptSecret(credential.apiToken));
     const decryptedCertificate = decryptSecret(credential.certificate);
     
     // Return transformed data
@@ -300,7 +302,7 @@ export const credentialService = {
       for (const tagId of data.tagIds) {
         // Check if tag exists
         const tagExists = await prisma.$queryRaw`
-          SELECT 1 FROM "Tag" WHERE id = ${tagId}
+          SELECT 1 FROM "Tag" WHERE id = ${tagId} AND "customerId" = ${credentialCustomerId}
         `;
         
         if (tagExists && Array.isArray(tagExists) && tagExists.length > 0) {
@@ -314,7 +316,10 @@ export const credentialService = {
     }
     
     // Return the newly created credential with tags
-    return this.getCredentialById(newCredential.id) as Promise<CredentialResponseType>;
+    // OAuth callbacks redirect after saving, bypassing the CRUD route's
+    // mutation hook. Evict the tenant's list before the browser fetches it.
+    await cacheService.delete(`api:/api/tools/${data.toolId}/credentials:customer:${credentialCustomerId}`);
+    return this.getCredentialById(newCredential.id, credentialCustomerId) as Promise<CredentialResponseType>;
   },
   
   // Update credential by ID (scoped to the caller's customer)

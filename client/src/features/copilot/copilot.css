@@ -1,0 +1,16 @@
+/* On wide screens, keep the selected change fully visible next to the 460px panel.
+   The history dialog can be nested in the review drawer, so only shift the opener. */
+@media (min-width: 1280px) {
+  .version-dialog-layout:has([data-copilot-open="true"]) {
+    padding-right: calc(460px + 1rem);
+  }
+
+  .configuration-dialog:has([data-copilot-open="true"]) {
+    max-width: min(56rem, calc(100vw - 492px));
+    margin-right: 460px;
+  }
+
+  .review-drawer-layout:has(header > [data-copilot-open="true"]):not(:has(.version-dialog-layout)) {
+    padding-right: 460px;
+  }
+}

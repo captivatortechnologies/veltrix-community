@@ -1,3 +1,5 @@
+import { InlineCredentialError } from '../okta-connector/rejectInlineClientSecrets'
+import { publicCanvas } from './configuration-canvas.target';
 /// <reference path="../../types/fastify.d.ts" />
 import { FastifyRequest, FastifyReply } from 'fastify';
 import { ConfigCanvasStatus } from '@prisma/client';
@@ -38,6 +40,7 @@ interface LabelBody {
 }
 
 interface SubmitForApprovalBody {
+  independentReview?: boolean;
   approverIds: string[];
   environmentTagIds?: string[];
   comment?: string;
@@ -84,11 +87,15 @@ export const configurationCanvasController = {
         return reply.status(401).send({ error: 'Authentication required' });
       }
 
+      if (request.query.mine && !request.user.id) {
+        return reply.status(401).send({ error: 'Reviewer identity required' });
+      }
       const result = await configurationCanvasService.getAll(
         request.user.customerId,
-        request.query
+        request.query,
+        request.user.id
       );
-      reply.send(result);
+      reply.send({ ...result, data: result.data.map(publicCanvas) });
     } catch (error) {
       loggerService.error('Error fetching configuration canvases:', error);
       reply.status(500).send({ error: 'Error fetching configuration canvases' });
@@ -111,7 +118,7 @@ export const configurationCanvasController = {
         request.params.id,
         request.user.customerId
       );
-      reply.send(canvas);
+      reply.send(publicCanvas(canvas));
     } catch (error) {
       loggerService.error('Error fetching configuration canvas:', error);
       if (error instanceof Error && error.message === 'Configuration canvas not found') {
@@ -139,8 +146,9 @@ export const configurationCanvasController = {
         request.user.customerId,
         request.user.id
       );
-      reply.status(201).send(canvas);
+      reply.status(201).send(publicCanvas(canvas));
     } catch (error) {
+      if (error instanceof InlineCredentialError) return reply.status(400).send({ error: error.message });
       loggerService.error('Error creating configuration canvas:', error);
       reply.status(500).send({ error: 'Error creating configuration canvas' });
     }
@@ -164,8 +172,9 @@ export const configurationCanvasController = {
         request.user.customerId,
         request.user.id
       );
-      reply.send(canvas);
+      reply.send(publicCanvas(canvas));
     } catch (error) {
+      if (error instanceof InlineCredentialError) return reply.status(400).send({ error: error.message });
       loggerService.error('Error updating configuration canvas:', error);
       if (error instanceof Error && error.message === 'Configuration canvas not found') {
         reply.status(404).send({ error: error.message });
@@ -198,6 +207,8 @@ export const configurationCanvasController = {
       if (error instanceof Error) {
         if (error.message === 'Configuration canvas not found') {
           reply.status(404).send({ error: error.message });
+        } else if (error.message.includes('Other configurations reference')) {
+          reply.status(409).send({error:error.message});
         } else if (error.message.includes('Only draft or archived')) {
           reply.status(400).send({ error: error.message });
         } else {
@@ -229,7 +240,7 @@ export const configurationCanvasController = {
         request.user.id,
         comment
       );
-      reply.send(canvas);
+      reply.send(publicCanvas(canvas));
     } catch (error) {
       loggerService.error('Error updating canvas status:', error);
       if (error instanceof Error) {
@@ -263,7 +274,16 @@ export const configurationCanvasController = {
         request.user.customerId,
         request.query.limit
       );
-      reply.send(history);
+      reply.send(history.map(entry => {
+        // Expose version metadata without sending the saved field values.
+        const snapshot = entry.snapshot as { sections?: unknown; newStatus?: string; independentReview?: boolean } | null;
+        return {
+          ...entry,
+          hasSections: Array.isArray(snapshot?.sections),
+          submitted: snapshot?.newStatus === 'PENDING_APPROVAL',
+          independentReview: snapshot?.independentReview === true,
+        };
+      }));
     } catch (error) {
       loggerService.error('Error fetching canvas history:', error);
       if (error instanceof Error && error.message === 'Configuration canvas not found') {
@@ -292,7 +312,7 @@ export const configurationCanvasController = {
         request.user.customerId,
         request.user.id
       );
-      reply.status(201).send(canvas);
+      reply.status(201).send(publicCanvas(canvas));
     } catch (error) {
       loggerService.error('Error duplicating canvas:', error);
       if (error instanceof Error && error.message === 'Configuration canvas not found') {
@@ -384,7 +404,7 @@ export const configurationCanvasController = {
         request.user.customerId,
         request.user.id
       );
-      reply.send(canvas);
+      reply.send(publicCanvas(canvas));
     } catch (error) {
       loggerService.error('Error restoring version:', error);
       if (error instanceof Error) {
@@ -488,17 +508,21 @@ export const configurationCanvasController = {
         environmentTagIds || [],
         request.user.customerId,
         request.user.id,
-        comment
+        comment,
+        ...(request.body.independentReview ? [true] as const : [] as const)
       );
-      reply.send(canvas);
+      reply.send(publicCanvas(canvas));
     } catch (error) {
       loggerService.error('Error submitting for approval:', error);
       if (error instanceof Error) {
         if (error.message === 'Configuration canvas not found') {
           reply.status(404).send({ error: error.message });
         } else if (
+          error.message.startsWith('Independent review') ||
           error.message.includes('Only draft') ||
-          error.message.includes('At least one approver')
+          error.message.includes('At least one approver') ||
+            error.message.startsWith('Choose active approvers') ||
+            error.message.startsWith('Choose target environments')
         ) {
           reply.status(400).send({ error: error.message });
         } else {

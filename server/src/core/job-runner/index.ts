@@ -23,17 +23,39 @@ export interface JobRunnerConfig {
   driftDetector: DriftDetector
 }
 
+export interface RedisConnectionOptions {
+  host: string
+  port: number
+  username?: string
+  password?: string
+  db?: number
+  tls?: Record<string, never>
+}
+
+/**
+ * BullMQ takes connection options, not a URL. Everything the URL carries must
+ * survive the translation — a Redis behind `requirepass` (any shared dev or
+ * production instance) rejects a host/port-only connection, and the failure
+ * surfaces only as "job registration timed out".
+ */
+export function redisConnectionFromUrl(redisUrl: string): RedisConnectionOptions {
+  const url = new URL(redisUrl)
+  const options: RedisConnectionOptions = { host: url.hostname, port: parseInt(url.port) || 6379 }
+  if (url.username) options.username = decodeURIComponent(url.username)
+  if (url.password) options.password = decodeURIComponent(url.password)
+  const db = parseInt(url.pathname.replace(/^\//, ''), 10)
+  if (Number.isInteger(db) && db >= 0) options.db = db
+  if (url.protocol === 'rediss:') options.tls = {}
+  return options
+}
+
 export class JobRunner {
   private queues = new Map<string, Queue>()
   private workers = new Map<string, Worker>()
-  private redisConnection: { host: string; port: number }
+  private redisConnection: RedisConnectionOptions
 
   constructor(private config: JobRunnerConfig) {
-    const url = new URL(config.redisUrl)
-    this.redisConnection = {
-      host: url.hostname,
-      port: parseInt(url.port) || 6379,
-    }
+    this.redisConnection = redisConnectionFromUrl(config.redisUrl)
   }
 
   /**
@@ -119,6 +141,17 @@ export class JobRunner {
    * Register a queue + worker for a platform feature (e.g. sandbox TTL
    * cleanup). Unlike registerAppWorker, the queue name is used verbatim.
    */
+  async enqueuePlan(data:import('../pipeline-engine/deployment-plan').DeploymentPlan) {
+    const queue=this.queues.get('pipeline-plan')
+    if(!queue) throw Error('Plan worker unavailable')
+    const job=await queue.add('pipeline-plan',data,{attempts:1,removeOnComplete:{age:86400,count:500},removeOnFail:{age:86400,count:500}})
+    return job.id
+  }
+
+  async getPlan(id:string) {
+    return this.queues.get('pipeline-plan')?.getJob(id)
+  }
+
   registerQueueWorker(queueName: string, handler: (job: Job) => Promise<void>): void {
     if (this.queues.has(queueName)) return
     this.createQueue(queueName)

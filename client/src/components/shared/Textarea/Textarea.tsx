@@ -47,7 +47,7 @@ export const Textarea = forwardRef<HTMLTextAreaElement, TextareaProps>(
 
     const borderStyles = error
       ? 'border-danger focus:ring-danger focus:border-danger'
-      : 'border-border focus:ring-primary focus:border-primary';
+      : 'border-border focus:ring-focus focus:border-focus';
 
     return (
       <div className={fullWidth ? 'w-full' : ''}>

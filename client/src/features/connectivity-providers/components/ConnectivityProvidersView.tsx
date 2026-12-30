@@ -1,3 +1,4 @@
+import { useProviderFilters } from '../../../components/ui/ProviderFilters'
 import React, { useState, useEffect, useCallback } from 'react'
 import {
   Loader2,
@@ -75,7 +76,7 @@ const ProviderInstanceRow: React.FC<ProviderInstanceRowProps> = ({
   const st = statusConfig[status] || statusConfig.UNCONFIGURED
 
   return (
-    <div className="flex items-center justify-between py-2 px-3 bg-gray-50 dark:bg-gray-750 rounded-md">
+    <div className="flex flex-wrap items-center justify-between gap-y-2 py-2 px-3 bg-gray-50 dark:bg-gray-750 rounded-md">
       <div className="flex items-center gap-2 min-w-0">
         <span className={`flex items-center gap-1 text-xs ${st.color}`}>
           {st.icon}
@@ -213,7 +214,7 @@ const ProviderCard: React.FC<ProviderCardProps> = ({
         ))}
 
       {/* Footer */}
-      <div className="flex items-center justify-between pt-2 border-t border-gray-100 dark:border-gray-700">
+      <div className="flex flex-wrap items-center justify-between gap-y-2 pt-2 border-t border-gray-100 dark:border-gray-700">
         <span className={`text-[10px] px-2 py-0.5 rounded-full font-medium ${
           PROVIDER_CATEGORIES[schema.category]
             ? 'bg-purple-100 text-purple-700 dark:bg-purple-900/30 dark:text-purple-300'
@@ -347,12 +348,17 @@ const ConnectivityProvidersView: React.FC = () => {
     await fetchProviders()
   }
 
+  const { matches, controls } = useProviderFilters()
   const configuredCount = providers.length
 
   // Group schemas by category
   const schemaList = getProviderSchemaList()
+  const visible = schemaList.filter(schema => matches(
+    [schema.displayName, schema.shortDescription, schema.providerType, PROVIDER_CATEGORIES[schema.category].label].join(' '),
+    providersByType.get(schema.providerType),
+  ))
   const groupedSchemas = new Map<ProviderCategory, ProviderSchema[]>()
-  for (const s of schemaList) {
+  for (const s of visible) {
     const list = groupedSchemas.get(s.category) || []
     list.push(s)
     groupedSchemas.set(s.category, list)
@@ -360,12 +366,11 @@ const ConnectivityProvidersView: React.FC = () => {
 
   return (
     <div className="space-y-6">
-      {/* Header */}
-      <div className="flex items-center justify-between">
+      <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h2 className="text-xl font-semibold text-gray-900 dark:text-white">Remote Connectivity</h2>
-          <p className="text-sm text-gray-500 dark:text-gray-400 mt-1">
-            Configure how the platform authenticates and accesses your remote infrastructure.
+          <h2 className="text-lg font-semibold text-content-primary">Network providers</h2>
+          <p className="text-sm text-content-secondary">
+            Available integrations
             {configuredCount > 0 && <> &middot; {configuredCount} provider{configuredCount !== 1 ? 's' : ''} configured</>}
           </p>
         </div>
@@ -380,15 +385,16 @@ const ConnectivityProvidersView: React.FC = () => {
       </div>
 
       {/* Error */}
+      {!loading && !error && controls(visible.length)}
       {error && (
-        <div className="flex items-center gap-2 p-3 bg-red-50 dark:bg-red-900/20 border border-red-200 dark:border-red-800 rounded-lg text-red-700 dark:text-red-300 text-sm">
+        <div role="alert" className="flex items-center gap-2 p-3 bg-red-50 dark:bg-red-900/20 border border-red-200 dark:border-red-800 rounded-lg text-red-700 dark:text-red-300 text-sm">
           <AlertCircle className="w-4 h-4 flex-shrink-0" />
           {error}
         </div>
       )}
 
       {/* Loading */}
-      {loading ? (
+      {error ? null : loading ? (
         <div className="flex items-center justify-center h-32">
           <Loader2 className="w-6 h-6 text-purple-500 animate-spin" />
         </div>
@@ -404,7 +410,7 @@ const ConnectivityProvidersView: React.FC = () => {
                 {PROVIDER_CATEGORIES[category].description}
               </p>
             </div>
-            <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 mb-6">
+            <div className="grid grid-cols-1 xl:grid-cols-2 gap-4 mb-6">
               {schemas.map((schema) => (
                 <ProviderCard
                   key={schema.providerType}

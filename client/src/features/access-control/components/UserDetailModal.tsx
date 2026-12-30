@@ -22,6 +22,7 @@ export interface UserDetailModalProps {
   /** Whether to surface the auth-provider row (Cognito installs only). */
   cognitoEnabled?: boolean;
   onClose: () => void;
+  canWrite?: boolean;
   onEdit: (user: UserDetail) => void;
   onDelete: (user: UserDetail) => void;
 }
@@ -47,6 +48,7 @@ export const UserDetailModal: React.FC<UserDetailModalProps> = ({
   user,
   cognitoEnabled = false,
   onClose,
+  canWrite = true,
   onEdit,
   onDelete,
 }) => {
@@ -60,23 +62,23 @@ export const UserDetailModal: React.FC<UserDetailModalProps> = ({
       footer={
         user ? (
           <>
-            <Button
+            {canWrite && <Button
               variant="danger"
               leftIcon={<Trash2 size={16} aria-hidden="true" />}
               onClick={() => onDelete(user)}
             >
               Delete
-            </Button>
+            </Button>}
             <Button variant="secondary" onClick={onClose}>
               Close
             </Button>
-            <Button
+            {canWrite && <Button
               variant="primary"
               leftIcon={<Edit2 size={16} aria-hidden="true" />}
               onClick={() => onEdit(user)}
             >
               Edit
-            </Button>
+            </Button>}
           </>
         ) : null
       }

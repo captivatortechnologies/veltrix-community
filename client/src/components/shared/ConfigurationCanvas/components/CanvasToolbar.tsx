@@ -15,20 +15,10 @@ import {
 } from 'lucide-react';
 import { CanvasToolbarProps, ExportFormat } from '../types';
 
-/**
- * CanvasToolbar - Top toolbar for the configuration canvas
- *
- * Layout: two rows.
- *   Row 1 — the configuration-type title, full width at the top.
- *   Row 2 — the editable configuration name + validation status on the left,
- *           and the action buttons (Upload / Export / Cancel / Save) on the
- *           right, all on a single line.
- *
- * Keeping the title on its own row stops it (and the name) from being squeezed
- * into narrow, letter-wrapped columns when the action buttons compete for space.
- */
 export const CanvasToolbar: React.FC<CanvasToolbarProps> = ({
   title,
+  readOnly,
+  onCheck,
   configName,
   onConfigNameChange,
   onSave,
@@ -47,6 +37,7 @@ export const CanvasToolbar: React.FC<CanvasToolbarProps> = ({
   const [showExportMenu, setShowExportMenu] = useState(false);
   const [isEditingName, setIsEditingName] = useState(false);
   const [editedName, setEditedName] = useState(configName || '');
+  const exportButton = useRef<HTMLButtonElement>(null);
   const nameInputRef = useRef<HTMLInputElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
@@ -104,263 +95,77 @@ export const CanvasToolbar: React.FC<CanvasToolbarProps> = ({
   const hasErrors = validationResult && !validationResult.isValid;
   const errorCount = validationResult?.errors.length ?? 0;
 
-  // The editable configuration name reads the same as the title for a brand-new
-  // configuration, so only show it as a separate line once it diverges (or is
-  // being edited) — otherwise it reads as a duplicated title.
-  const showConfigName =
-    !!onConfigNameChange &&
-    (isEditingName || (!!configName && configName.trim() !== (title ?? '').trim()));
+  const action = 'inline-flex min-h-10 items-center justify-center gap-1.5 rounded-lg border border-border bg-surface-raised px-3 text-sm font-medium text-content-primary hover:bg-surface-hover focus-visible:ring-2 focus-visible:ring-primary disabled:opacity-50';
 
   return (
-    <div
-      className={`
-        flex flex-col gap-3
-        px-4 py-3
-        bg-white dark:bg-gray-800
-        border-b border-gray-200 dark:border-gray-700
-        ${className}
-      `}
-    >
-      {/* Row 1 - Title, full width at the top */}
-      <h2 className="text-lg font-semibold text-gray-900 dark:text-white">
-        {title}
-      </h2>
-
-      {/* Row 2 - Name + status (left) and actions (right), on one line */}
-      <div className="flex items-center justify-between gap-4 flex-wrap gap-y-2">
-        {/* Left side - editable configuration name and status */}
-        <div className="flex items-center gap-3 min-w-0">
-          {showConfigName &&
-            (isEditingName ? (
-              <input
-                ref={nameInputRef}
-                type="text"
-                value={editedName}
-                onChange={(e) => setEditedName(e.target.value)}
-                onBlur={handleNameSubmit}
-                onKeyDown={handleNameKeyDown}
-                className="
-                  px-2 py-1
-                  text-sm font-medium
-                  text-gray-900 dark:text-white
-                  bg-white dark:bg-gray-700
-                  border border-amber-500
-                  rounded-md
-                  focus:ring-2 focus:ring-amber-500 focus:outline-none
-                  min-w-[150px] max-w-[300px]
-                "
-                placeholder="Enter configuration name"
-              />
-            ) : (
-              <button
-                onClick={() => setIsEditingName(true)}
-                className="
-                  flex items-center gap-1.5 min-w-0
-                  px-2 py-1
-                  text-sm font-medium text-gray-700 dark:text-gray-300
-                  hover:bg-gray-100 dark:hover:bg-gray-700
-                  rounded-md
-                  transition-colors
-                  group
-                "
-                title="Click to rename"
-              >
-                <span className="text-gray-900 dark:text-white truncate">
-                  {configName || 'Untitled'}
-                </span>
-                <Pencil className="w-3.5 h-3.5 text-gray-400 opacity-0 group-hover:opacity-100 transition-opacity flex-shrink-0" />
-              </button>
-            ))}
-
-          {/* A rename affordance even when the name still matches the title */}
-          {!showConfigName && !!onConfigNameChange && (
-            <button
-              onClick={() => setIsEditingName(true)}
-              className="
-                flex items-center gap-1.5
-                px-2 py-1
-                text-sm font-medium text-gray-500 dark:text-gray-400
-                hover:bg-gray-100 dark:hover:bg-gray-700
-                rounded-md transition-colors
-              "
-              title="Rename this configuration"
-            >
-              <Pencil className="w-3.5 h-3.5" />
-              Rename
-            </button>
-          )}
-
-          {/* Dirty indicator */}
-          {isDirty && (
-            <span className="text-xs text-gray-500 dark:text-gray-400 whitespace-nowrap">
-              Unsaved changes
-            </span>
-          )}
-
-          {/* Validation status */}
-          {validationResult && (
-            <div className="flex items-center gap-1.5 whitespace-nowrap">
-              {hasErrors ? (
-                <>
-                  <AlertCircle className="w-4 h-4 text-red-500" />
-                  <span className="text-xs text-red-600 dark:text-red-400">
-                    {errorCount} {errorCount === 1 ? 'error' : 'errors'}
-                  </span>
-                </>
-              ) : (
-                <>
-                  <CheckCircle className="w-4 h-4 text-green-500" />
-                  <span className="text-xs text-green-600 dark:text-green-400">Valid</span>
-                </>
+    <div className={`space-y-3 border-b border-border bg-surface-raised px-3 py-4 sm:px-5 ${className}`}>
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="flex min-w-0 flex-wrap items-center gap-2">
+          {isEditingName ? (
+            <input ref={nameInputRef} type="text" value={editedName}
+              aria-label="Configuration name" placeholder="Enter configuration name"
+              className="min-h-10 w-full min-w-0 rounded-lg border border-primary bg-surface-raised px-3 text-base font-medium sm:w-80"
+              onChange={event => setEditedName(event.target.value)} onBlur={handleNameSubmit} onKeyDown={handleNameKeyDown} />
+          ) : (
+            <>
+              <h2 className="text-xl font-semibold text-content-primary [overflow-wrap:anywhere]">{configName || title}</h2>
+              {onConfigNameChange && !readOnly && (
+                <button type="button" title="Rename this configuration" onClick={() => setIsEditingName(true)}
+                  className="inline-flex min-h-10 items-center gap-1.5 rounded-lg px-2 text-sm text-content-secondary hover:bg-surface-hover">
+                  <Pencil size={14} aria-hidden /> Rename
+                </button>
               )}
-            </div>
+            </>
           )}
         </div>
-
-        {/* Right side - Actions */}
-        <div className="flex items-center gap-2 flex-shrink-0">
-          {/* Undo/Redo */}
-          {(onUndo || onRedo) && (
-            <div className="flex items-center gap-1 mr-2">
-              {onUndo && (
-                <button
-                  onClick={onUndo}
-                  disabled={!canUndo}
-                  className="p-2 rounded-md text-gray-500 hover:bg-gray-100 dark:hover:bg-gray-700 disabled:opacity-50 disabled:cursor-not-allowed"
-                  title="Undo"
-                >
-                  <Undo2 className="w-4 h-4" />
-                </button>
-              )}
-              {onRedo && (
-                <button
-                  onClick={onRedo}
-                  disabled={!canRedo}
-                  className="p-2 rounded-md text-gray-500 hover:bg-gray-100 dark:hover:bg-gray-700 disabled:opacity-50 disabled:cursor-not-allowed"
-                  title="Redo"
-                >
-                  <Redo2 className="w-4 h-4" />
-                </button>
-              )}
-            </div>
-          )}
-
-          {/* Upload button */}
-          <input
-            ref={fileInputRef}
-            type="file"
-            accept=".json,.yaml,.yml,.conf,.ini"
-            onChange={handleFileSelect}
-            className="hidden"
-          />
-          <button
-            onClick={() => fileInputRef.current?.click()}
-            className="
-              flex items-center gap-2 px-3 py-2
-              text-sm font-medium text-gray-700 dark:text-gray-300
-              bg-white dark:bg-gray-700
-              border border-gray-300 dark:border-gray-600
-              rounded-md
-              hover:bg-gray-50 dark:hover:bg-gray-600
-              transition-colors
-            "
-          >
-            <Upload className="w-4 h-4" />
-            Upload
-          </button>
-
-          {/* Export dropdown */}
-          <div className="relative">
-            <button
-              onClick={() => setShowExportMenu(!showExportMenu)}
-              className="
-                flex items-center gap-2 px-3 py-2
-                text-sm font-medium text-gray-700 dark:text-gray-300
-                bg-white dark:bg-gray-700
-                border border-gray-300 dark:border-gray-600
-                rounded-md
-                hover:bg-gray-50 dark:hover:bg-gray-600
-                transition-colors
-              "
-            >
-              <Download className="w-4 h-4" />
-              Export
-              <ChevronDown className="w-3 h-3" />
+        <div role="status" className="flex flex-wrap items-center gap-2 text-xs">
+          {isDirty && <span className="rounded-full bg-warning-subtle px-2.5 py-1 text-warning-subtle-foreground">Unsaved changes</span>}
+          {validationResult && (hasErrors ? (
+            <span className="inline-flex items-center gap-1 text-danger"><AlertCircle size={15} aria-hidden />{errorCount} {errorCount === 1 ? 'error' : 'errors'}</span>
+          ) : (
+            <span className="inline-flex items-center gap-1 text-success"><CheckCircle size={15} aria-hidden />Fields valid</span>
+          ))}
+        </div>
+      </div>
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="flex flex-wrap items-center gap-2">
+          {!readOnly && onUndo && <button type="button" title="Undo" className={action} onClick={onUndo} disabled={!canUndo}><Undo2 size={16} /></button>}
+          {!readOnly && onRedo && <button type="button" title="Redo" className={action} onClick={onRedo} disabled={!canRedo}><Redo2 size={16} /></button>}
+          {!readOnly && <>
+            <input ref={fileInputRef} type="file" accept=".json,.yaml,.yml,.conf,.ini" onChange={handleFileSelect} className="hidden" />
+            <button type="button" className={action} disabled={isSaving} onClick={() => fileInputRef.current?.click()}><Upload size={15} aria-hidden />Upload</button>
+          </>}
+          <div className="relative" onBlur={event => {
+            if (!event.currentTarget.contains(event.relatedTarget)) setShowExportMenu(false);
+          }} onKeyDown={event => {
+            if (event.key === 'Escape' && showExportMenu) {
+              setShowExportMenu(false);
+              exportButton.current?.focus();
+            }
+          }}>
+            <button type="button" ref={exportButton} aria-expanded={showExportMenu} className={action}
+              onClick={() => setShowExportMenu(!showExportMenu)}>
+              <Download size={15} aria-hidden /> Export <ChevronDown size={13} aria-hidden />
             </button>
-
             {showExportMenu && (
-              <>
-                {/* Backdrop */}
-                <div className="fixed inset-0 z-10" onClick={() => setShowExportMenu(false)} />
-                {/* Menu */}
-                <div className="absolute right-0 mt-1 w-48 bg-white dark:bg-gray-800 rounded-md shadow-lg border border-gray-200 dark:border-gray-700 z-20">
-                  {exportOptions.map((option) => (
-                    <button
-                      key={option.format}
-                      onClick={() => {
-                        onExport(option.format);
-                        setShowExportMenu(false);
-                      }}
-                      className="
-                        flex items-center gap-2 w-full px-4 py-2
-                        text-sm text-gray-700 dark:text-gray-300
-                        hover:bg-gray-100 dark:hover:bg-gray-700
-                        first:rounded-t-md last:rounded-b-md
-                      "
-                    >
-                      {option.icon}
-                      {option.label}
-                    </button>
-                  ))}
-                </div>
-              </>
+              <div className={`absolute z-30 mt-1 w-44 rounded-lg border border-border bg-surface-raised p-1 shadow-lg ${readOnly ? 'left-0' : 'right-0'}`}>
+                {exportOptions.map(option => (
+                  <button type="button" key={option.format} className="flex min-h-10 w-full items-center gap-2 rounded-md px-3 text-sm hover:bg-surface-hover"
+                    onClick={() => { onExport(option.format); setShowExportMenu(false); exportButton.current?.focus(); }}>
+                    {option.icon}{option.label}
+                  </button>
+                ))}
+              </div>
             )}
           </div>
-
-          {/* Divider */}
-          <div className="w-px h-6 bg-gray-200 dark:bg-gray-700 mx-2" />
-
-          {/* Cancel button */}
-          <button
-            onClick={onCancel}
-            className="
-              flex items-center gap-2 px-4 py-2
-              text-sm font-medium text-gray-700 dark:text-gray-300
-              bg-white dark:bg-gray-700
-              border border-gray-300 dark:border-gray-600
-              rounded-md
-              hover:bg-gray-50 dark:hover:bg-gray-600
-              transition-colors
-            "
-          >
-            Cancel
-          </button>
-
-          {/* Save button */}
-          <button
-            onClick={onSave}
-            disabled={isSaving || hasErrors}
-            className="
-              flex items-center gap-2 px-4 py-2
-              text-sm font-medium text-white
-              bg-amber-500 hover:bg-amber-600
-              disabled:bg-amber-300 disabled:cursor-not-allowed
-              rounded-md
-              transition-colors
-            "
-          >
-            {isSaving ? (
-              <>
-                <div className="w-4 h-4 border-2 border-white border-t-transparent rounded-full animate-spin" />
-                Saving...
-              </>
-            ) : (
-              <>
-                <Save className="w-4 h-4" />
-                Save
-              </>
-            )}
-          </button>
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
+          <button type="button" className={action} onClick={onCancel} disabled={isSaving}>{readOnly ? 'Close' : 'Cancel'}</button>
+          {onCheck && !readOnly && <button type="button" className={action} onClick={onCheck} disabled={isSaving}>Check fields</button>}
+          {!readOnly && <button type="button" onClick={onSave} disabled={isSaving}
+            className="inline-flex min-h-10 items-center justify-center gap-2 rounded-lg bg-primary px-4 text-sm font-semibold text-primary-foreground hover:bg-primary-hover disabled:opacity-60">
+            <Save size={16} aria-hidden />{isSaving ? 'Saving…' : 'Save'}
+          </button>}
         </div>
       </div>
     </div>

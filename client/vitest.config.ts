@@ -30,6 +30,9 @@ export default defineConfig({
     environment: 'jsdom',
     setupFiles: ['./src/tests/setup.ts'],
     css: true,
+    // Each jsdom worker loads the shared UI dependency graph. Bound parallelism
+    // so cold imports do not time out under memory/CPU pressure in the full suite.
+    maxWorkers: 2,
     // Playwright Component Testing specs (playwright/tests/**/*.spec.tsx) live in a real
     // browser via `npm run test:ct` and must never be collected here — Vitest's default
     // `include` glob (**/*.{test,spec}.*) would otherwise also match them and try to run

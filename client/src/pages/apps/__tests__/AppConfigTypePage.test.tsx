@@ -1,3 +1,4 @@
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 /**
  * Tests: AppConfigTypePage — the generic, manifest-driven Configuration Canvas
  * authoring surface. Exercises the list, the template-seeded form, save->create,
@@ -120,6 +121,7 @@ function setApps(apps: EnabledApp[], loading = false) {
 
 function renderPage(url = '/apps/edr/config/host-groups') {
   return render(
+    <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
     <ToastProvider>
       <ConfirmationDialogProvider>
         <MemoryRouter initialEntries={[url]}>
@@ -129,7 +131,8 @@ function renderPage(url = '/apps/edr/config/host-groups') {
           </Routes>
         </MemoryRouter>
       </ConfirmationDialogProvider>
-    </ToastProvider>,
+    </ToastProvider>
+    </QueryClientProvider>,
   )
 }
 
@@ -159,6 +162,74 @@ beforeEach(() => {
 // ---------------------------------------------------------------------------
 
 describe('AppConfigTypePage', () => {
+  it('opens the selected pipeline draft even outside the first page', async () => {
+    api.getById.mockResolvedValue({ id: 'c1', toolType: 'edr', entityType: 'host-groups', name: 'Pilot', sections: [], tags: [] })
+    renderPage('/apps/edr/config/host-groups?edit=c1')
+    expect(await screen.findByRole('heading', { name: 'Pilot' })).toBeInTheDocument()
+    expect(api.getById).toHaveBeenCalledWith('c1')
+  })
+
+  it('refuses a pipeline link for a different app', async () => {
+    api.getById.mockResolvedValue({ id: 'c2', toolType: 'other', entityType: 'host-groups', name: 'Wrong target', sections: [] })
+    renderPage('/apps/edr/config/host-groups?edit=c2')
+    expect((await screen.findAllByText(/does not belong to the selected app/)).length).toBeGreaterThan(0)
+    expect(screen.queryByRole('heading', { name: 'Wrong target' })).toBeNull()
+  })
+
+  it('finds fields by label and focuses missing inputs without submitting', async () => {
+    renderPage('/apps/edr/config/host-groups?new=1')
+    const field = await screen.findByDisplayValue('default-group')
+    const search = screen.getByRole('searchbox', { name: 'Find a field' })
+    await userEvent.type(search, 'default-group')
+    expect(screen.getByText(/No visible fields match/)).toBeInTheDocument()
+    await userEvent.clear(search)
+    await userEvent.type(search, 'group name{Enter}')
+    await waitFor(() => expect(field).toHaveFocus())
+    expect(search).toHaveValue('')
+    await userEvent.clear(field)
+    await userEvent.click(screen.getByRole('button', { name: 'First missing field' }))
+    await waitFor(() => expect(field).toHaveFocus())
+    await userEvent.click(screen.getByRole('button', { name: 'Check fields' }))
+    await userEvent.click(screen.getByRole('button', { name: /Group Name is required/ }))
+    await waitFor(() => expect(field).toHaveFocus())
+    expect(api.create).not.toHaveBeenCalled()
+  })
+
+  it('filters by environment name and status and can reset an empty result', async () => {
+    api.getAll.mockResolvedValue([
+      { id: 'c1', name: 'Alpha', version: 1, status: 'DRAFT', tags: [{ tagId: 'p', tag: { name: 'Production' } }] },
+      { id: 'c2', name: 'Beta', version: 2, status: 'DEPLOYED', tags: [] },
+    ])
+    renderPage()
+    await screen.findByText('Alpha')
+    await userEvent.type(screen.getByPlaceholderText('Search Host Groups…'), 'production')
+    await waitFor(() => expect(screen.queryByText('Beta')).toBeNull())
+    expect(screen.getByText('Alpha')).toBeInTheDocument()
+    await userEvent.click(screen.getByRole('button', { name: /Deployed\s*0/i }))
+    expect(screen.getByText(/No Host Groups configurations match/)).toBeInTheDocument()
+    await userEvent.click(screen.getByRole('button', { name: 'Reset filters' }))
+    expect(await screen.findByText('Beta')).toBeInTheDocument()
+  })
+
+  it('checks fields before saving and preserves edits after a failed save', async () => {
+    api.create.mockRejectedValueOnce(new Error('Save unavailable'))
+    renderPage('/apps/edr/config/host-groups?new=1')
+    const input = await screen.findByDisplayValue('default-group')
+    await userEvent.clear(input)
+    await userEvent.click(screen.getByRole('button', { name: 'Check fields' }))
+    expect(await screen.findByText('Fix these fields before saving')).toBeInTheDocument()
+    expect(api.create).not.toHaveBeenCalled()
+    await userEvent.type(input, 'edited')
+    await userEvent.click(screen.getByRole('button', { name: 'Save' }))
+    await waitFor(() => expect(api.create).toHaveBeenCalled())
+    await screen.findByText('Fields valid')
+    expect(screen.getByText('Unsaved changes')).toBeInTheDocument()
+    await userEvent.click(screen.getByRole('button', { name: 'Back to Host Groups' }))
+    await userEvent.click(await screen.findByRole('button', { name: 'Keep editing' }))
+    expect(screen.getByDisplayValue('edited')).toBeInTheDocument()
+  })
+
+
   it('renders the configuration list keyed by appId + configTypeId', async () => {
     api.getAll.mockResolvedValue([
       {

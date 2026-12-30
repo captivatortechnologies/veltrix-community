@@ -36,11 +36,12 @@ const FilterToolbar: React.FC<FilterToolbarProps> = ({
   const { activeTab, tenant, resourceType, timeRange } = tabState;
 
   return (
-    <div className="flex items-center space-x-2">
+    <div className="flex min-w-0 flex-wrap items-center gap-2">
       <select
+        aria-label="Filter by tenant"
         value={tenant}
         onChange={(e) => setTabState('tenant', e.target.value)}
-        className="px-3 py-1 border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-700 rounded-md text-sm text-gray-700 dark:text-gray-200"
+        className="min-h-10 max-w-full px-3 py-1 border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-700 rounded-md text-sm text-gray-700 dark:text-gray-200"
       >
         <option value="">All Tenants</option>
         {tenants.map(t => (
@@ -50,9 +51,10 @@ const FilterToolbar: React.FC<FilterToolbarProps> = ({
       
       {activeTab === 'details' && (
         <select
+          aria-label="Filter by resource type"
           value={resourceType}
           onChange={(e) => setTabState('resourceType', e.target.value)}
-          className="px-3 py-1 border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-700 rounded-md text-sm text-gray-700 dark:text-gray-200"
+          className="min-h-10 max-w-full px-3 py-1 border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-700 rounded-md text-sm text-gray-700 dark:text-gray-200"
         >
           <option value="">All Resource Types</option>
           {resourceTypes.map(type => (
@@ -64,9 +66,10 @@ const FilterToolbar: React.FC<FilterToolbarProps> = ({
       )}
       
       <select
+        aria-label="Time range"
         value={timeRange}
         onChange={(e) => setTabState('timeRange', e.target.value as '24h' | '7d' | '30d')}
-        className="px-3 py-1 border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-700 rounded-md text-sm text-gray-700 dark:text-gray-200"
+        className="min-h-10 max-w-full px-3 py-1 border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-700 rounded-md text-sm text-gray-700 dark:text-gray-200"
       >
         <option value="24h">Last 24 Hours</option>
         <option value="7d">Last 7 Days</option>

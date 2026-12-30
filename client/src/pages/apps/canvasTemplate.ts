@@ -184,11 +184,28 @@ export function resolveItemSpec(template: CanvasTemplate | null | undefined): Re
 }
 
 /**
- * Seed a field's value, later source winning:
- *   canvas.yaml defaultValue  ->  defaults.yaml  ->  customer defaults
- * so adding an item never means retyping entries the tenant always uses.
- * `customerDefaults` is the tenant's own default set (the app's "Index Defaults").
+ * Field types whose value is an array. An untouched optional field must seed
+ * `[]`, not `''` — app validators reject a string where an array is expected
+ * (reel-demo bug 2: empty remote-multiselect persisted "" and failed validate).
  */
+const ARRAY_VALUED_FIELD_TYPES = new Set([
+  'multiselect',
+  'tags',
+  'files',
+  'keyvalue',
+  'remote-multiselect',
+])
+
+function normalizeValue(type: string, value: unknown): unknown {
+  // Existing canvases can contain an empty string or null for untouched lists.
+  if (ARRAY_VALUED_FIELD_TYPES.has(type) && (value == null || value === '')) return []
+  if (type === 'keyvalue' && value && typeof value === 'object' && !Array.isArray(value)) {
+    return Object.entries(value).map(([key, entry]) => ({ key, value: String(entry ?? '') }))
+  }
+  return value
+}
+
+/** Customer defaults take precedence over defaults.yaml and the template. */
 function seedValue(
   field: CanvasTemplateField,
   defaults?: CanvasDefaults | null,
@@ -254,7 +271,7 @@ function buildItem(
         key: field.key,
         label: field.label ?? field.key,
         type: (field.fieldType as ConfigField['type']) || 'text',
-        value: seeded,
+        value: normalizeValue(field.fieldType, seeded),
         defaultValue: field.defaultValue,
         required: field.required,
         placeholder: field.placeholder,
@@ -332,6 +349,7 @@ export function applyTemplateFieldMeta(
       // data (`value`) and the field's stable identity (`id`, `key`, `order`).
       return {
         ...field,
+        value: normalizeValue(t.fieldType, field.value),
         label: t.label ?? field.key,
         type: (t.fieldType as ConfigField['type']) || 'text',
         required: t.required,

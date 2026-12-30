@@ -1,19 +1,14 @@
 import React, { useState, useRef, useMemo } from 'react';
 import ReportPage from '@/components/reports/ReportPage';
 import { ReportStatus } from '@/components/reports/ReportStatus';
-import VirtualList from '@/components/VirtualList';
-import type { VirtualListProps } from '@/components/VirtualList';
+import { ChevronDown, SlidersHorizontal } from 'lucide-react';
+import { Input } from '@/components/shared/Input';
+import { Select } from '@/components/shared/Select';
 import { useAuditLogsReport } from '@/services/reportsService';
-import type { AuditLog, LogFilterOptions } from './types';
+import type { LogFilterOptions } from './types';
 import { formatDate } from './utils';
 
-/**
- * VirtualList is exported through `forwardRef`, which erases its item generic
- * to `unknown` (so `renderItem` would receive untyped rows). Re-bind the
- * component to `AuditLog` for this page; this is sound because the `items`
- * prop we pass (`filteredLogs`) is a typed `AuditLog[]`.
- */
-const AuditLogVirtualList = VirtualList as unknown as React.ComponentType<VirtualListProps<AuditLog>>;
+const PAGE_SIZE = 20;
 
 /**
  * Audit Logs Page
@@ -21,6 +16,15 @@ const AuditLogVirtualList = VirtualList as unknown as React.ComponentType<Virtua
  */
 const AuditLogsPage: React.FC = () => {
   const query = useAuditLogsReport();
+
+  const [page, setPage] = useState(1);
+  const [expanded, setExpanded] = useState(false);
+  const listTop = useRef<HTMLDivElement>(null);
+  const moveTo = (next: number) => {
+    setPage(next);
+    listTop.current?.focus();
+    listTop.current?.scrollIntoView?.({ block: 'start' });
+  };
 
   // Filter state
   const [filters, setFilters] = useState<LogFilterOptions>({
@@ -39,13 +43,17 @@ const AuditLogsPage: React.FC = () => {
   const contentRef = useRef<HTMLDivElement>(null);
 
   // Real audit log data + filter option lists from the API
-  const logs = query.data?.logs ?? [];
+  const logs = query.data?.logs;
   const users = query.data?.users ?? [];
   const actions = query.data?.actions ?? [];
   const resourceTypes = query.data?.resourceTypes ?? [];
 
-  // Apply filters with useMemo for performance
-  const filteredLogs = useMemo(() => logs.filter(log => {
+  const filterCount = Object.values(filters).filter(Boolean).length;
+  const invalidRange = Boolean(filters.dateFrom && filters.dateTo && filters.dateFrom > filters.dateTo);
+  // Local date inputs cover the entire selected day, including its last millisecond.
+  const from = filters.dateFrom ? new Date(filters.dateFrom + 'T00:00:00').getTime() : -Infinity;
+  const to = filters.dateTo ? new Date(filters.dateTo + 'T23:59:59.999').getTime() : Infinity;
+  const filteredLogs = useMemo(() => (logs ?? []).filter(log => {
     // Filter by user
     if (filters.userId && log.userId !== filters.userId) {
       return false;
@@ -66,33 +74,20 @@ const AuditLogsPage: React.FC = () => {
       return false;
     }
 
-    // Filter by date from
-    if (filters.dateFrom && new Date(log.timestamp) < new Date(filters.dateFrom)) {
-      return false;
-    }
+    const time = Date.parse(log.timestamp);
+    if (time < from || time > to) return false;
+    const term = searchTerm.trim().toLowerCase();
+    return !term || [log.userName, log.userId, log.action, log.resourceType, log.resourceName, log.ipAddress, log.details]
+      .some(field => field?.toLowerCase().includes(term));
+  }), [logs, filters, searchTerm, from, to]);
 
-    // Filter by date to
-    if (filters.dateTo && new Date(log.timestamp) > new Date(filters.dateTo)) {
-      return false;
-    }
-
-    // Filter by search term (across multiple fields)
-    if (searchTerm) {
-      const searchLower = searchTerm.toLowerCase();
-      return (
-        log.userName.toLowerCase().includes(searchLower) ||
-        log.action.toLowerCase().includes(searchLower) ||
-        log.resourceType.toLowerCase().includes(searchLower) ||
-        (log.resourceName && log.resourceName.toLowerCase().includes(searchLower)) ||
-        log.ipAddress.includes(searchTerm)
-      );
-    }
-
-    return true;
-  }), [logs, filters, searchTerm]);
+  const pageCount = Math.max(1, Math.ceil(filteredLogs.length / PAGE_SIZE));
+  const currentPage = Math.min(page, pageCount);
+  const visibleLogs = filteredLogs.slice((currentPage - 1) * PAGE_SIZE, currentPage * PAGE_SIZE);
 
   // Reset filters
   const resetFilters = () => {
+    setPage(1);
     setFilters({
       userId: '',
       action: '',
@@ -104,9 +99,8 @@ const AuditLogsPage: React.FC = () => {
     setSearchTerm('');
   };
 
-  // Handle filter changes
-  const handleFilterChange = (e: React.ChangeEvent<HTMLSelectElement | HTMLInputElement>) => {
-    const { name, value } = e.target;
+  const setFilter = (name: keyof LogFilterOptions, value: string) => {
+    setPage(1);
     setFilters(prev => ({ ...prev, [name]: value }));
   };
 
@@ -141,224 +135,121 @@ const AuditLogsPage: React.FC = () => {
           isEmpty={(query.data?.logs.length ?? 0) === 0}
           emptyMessage="No audit activity recorded yet."
         >
-          {/* Filters */}
-          <div className="bg-white dark:bg-gray-800 shadow rounded-lg p-6 mb-6">
-            <div className="flex justify-between items-center mb-4">
-              <h3 className="text-lg font-medium">Filters</h3>
-              <button
-                onClick={resetFilters}
-                className="px-4 py-2 bg-gray-200 dark:bg-gray-700 text-gray-800 dark:text-gray-200 rounded hover:bg-gray-300 dark:hover:bg-gray-600"
-              >
-                Reset Filters
-              </button>
-            </div>
-
-            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-              {/* User filter */}
-              <div>
-                <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">
-                  User
-                </label>
-                <select
-                  name="userId"
-                  value={filters.userId}
-                  onChange={handleFilterChange}
-                  className="w-full px-3 py-2 border border-gray-300 dark:border-gray-600 rounded text-sm text-gray-700 dark:text-gray-200 bg-white dark:bg-gray-700"
-                >
-                  <option value="">All Users</option>
-                  {users.map(user => (
-                    <option key={user.id} value={user.id}>{user.name}</option>
-                  ))}
-                </select>
+          <div className="mb-4 space-y-4 rounded-xl border border-border bg-surface-raised p-4 shadow-sm">
+            <div className="flex flex-wrap items-center gap-3">
+              <div className="min-w-0 flex-1 basis-60">
+                <Input aria-label="Search" type="text" value={searchTerm} placeholder="Search users, resources or IPs"
+                  onChange={event => { setPage(1); setSearchTerm(event.target.value); }} />
               </div>
+              <button type="button" aria-expanded={expanded} aria-controls="audit-filters" onClick={() => setExpanded(!expanded)}
+                className="inline-flex min-h-10 items-center gap-2 rounded-lg border border-border px-3 text-sm font-medium hover:bg-surface-hover">
+                <SlidersHorizontal size={15} aria-hidden /> Filters{filterCount ? ` (${filterCount})` : ''}
+                <ChevronDown size={15} className={expanded ? 'rotate-180' : ''} aria-hidden />
+              </button>
+              <button type="button" onClick={resetFilters} className="min-h-10 text-sm font-medium text-content-secondary underline underline-offset-2">Reset Filters</button>
+            </div>
+            <div id="audit-filters" className={expanded ? 'grid min-w-0 gap-4 sm:grid-cols-2 xl:grid-cols-3' : 'hidden'}>
+              {/* User filter */}
+              <Select
+                label="User"
+                value={filters.userId}
+                onChange={(value) => setFilter('userId', value)}
+                placeholder="All Users"
+                options={[{ value: '', label: 'All Users' }, ...users.map(user => ({ value: user.id, label: user.name }))]}
+              />
 
               {/* Action filter */}
-              <div>
-                <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">
-                  Action
-                </label>
-                <select
-                  name="action"
-                  value={filters.action}
-                  onChange={handleFilterChange}
-                  className="w-full px-3 py-2 border border-gray-300 dark:border-gray-600 rounded text-sm text-gray-700 dark:text-gray-200 bg-white dark:bg-gray-700"
-                >
-                  <option value="">All Actions</option>
-                  {actions.map(action => (
-                    <option key={action} value={action}>{action.charAt(0).toUpperCase() + action.slice(1)}</option>
-                  ))}
-                </select>
-              </div>
+              <Select
+                label="Action"
+                value={filters.action}
+                onChange={(value) => setFilter('action', value)}
+                placeholder="All Actions"
+                options={[{ value: '', label: 'All Actions' }, ...actions.map(action => ({ value: action, label: action.charAt(0).toUpperCase() + action.slice(1) }))]}
+              />
 
               {/* Resource Type filter */}
-              <div>
-                <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">
-                  Resource Type
-                </label>
-                <select
-                  name="resourceType"
-                  value={filters.resourceType}
-                  onChange={handleFilterChange}
-                  className="w-full px-3 py-2 border border-gray-300 dark:border-gray-600 rounded text-sm text-gray-700 dark:text-gray-200 bg-white dark:bg-gray-700"
-                >
-                  <option value="">All Resource Types</option>
-                  {resourceTypes.map(type => (
-                    <option key={type} value={type}>{type.charAt(0).toUpperCase() + type.slice(1)}</option>
-                  ))}
-                </select>
-              </div>
+              <Select
+                label="Resource Type"
+                value={filters.resourceType}
+                onChange={(value) => setFilter('resourceType', value)}
+                placeholder="All Resource Types"
+                options={[{ value: '', label: 'All Resource Types' }, ...resourceTypes.map(type => ({ value: type, label: type.charAt(0).toUpperCase() + type.slice(1) }))]}
+              />
 
               {/* Status filter */}
-              <div>
-                <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">
-                  Status
-                </label>
-                <select
-                  name="status"
-                  value={filters.status}
-                  onChange={handleFilterChange}
-                  className="w-full px-3 py-2 border border-gray-300 dark:border-gray-600 rounded text-sm text-gray-700 dark:text-gray-200 bg-white dark:bg-gray-700"
-                >
-                  <option value="">All Statuses</option>
-                  <option value="success">Success</option>
-                  <option value="warning">Warning</option>
-                  <option value="failure">Failure</option>
-                </select>
-              </div>
+              <Select
+                label="Status"
+                value={filters.status}
+                onChange={(value) => setFilter('status', value)}
+                placeholder="All Statuses"
+                options={[
+                  { value: '', label: 'All Statuses' },
+                  { value: 'success', label: 'Success' },
+                  { value: 'warning', label: 'Warning' },
+                  { value: 'failure', label: 'Failure' },
+                ]}
+              />
 
               {/* Date From filter */}
-              <div>
-                <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">
-                  From Date
-                </label>
-                <input
-                  type="date"
-                  name="dateFrom"
-                  value={filters.dateFrom}
-                  onChange={handleFilterChange}
-                  className="w-full px-3 py-2 border border-gray-300 dark:border-gray-600 rounded text-sm text-gray-700 dark:text-gray-200 bg-white dark:bg-gray-700"
-                />
-              </div>
+              <Input
+                label="From Date"
+                type="date"
+                name="dateFrom"
+                value={filters.dateFrom}
+                onChange={event => setFilter('dateFrom', event.target.value)}
+              />
 
               {/* Date To filter */}
-              <div>
-                <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">
-                  To Date
-                </label>
-                <input
-                  type="date"
-                  name="dateTo"
-                  value={filters.dateTo}
-                  onChange={handleFilterChange}
-                  className="w-full px-3 py-2 border border-gray-300 dark:border-gray-600 rounded text-sm text-gray-700 dark:text-gray-200 bg-white dark:bg-gray-700"
-                />
-              </div>
-            </div>
-
-            {/* Search */}
-            <div className="mt-4">
-              <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">
-                Search
-              </label>
-              <input
-                type="text"
-                value={searchTerm}
-                onChange={(e) => setSearchTerm(e.target.value)}
-                placeholder="Search logs..."
-                className="w-full px-3 py-2 border border-gray-300 dark:border-gray-600 rounded text-sm text-gray-700 dark:text-gray-200 bg-white dark:bg-gray-700"
+              <Input
+                label="To Date"
+                type="date"
+                name="dateTo"
+                value={filters.dateTo}
+                onChange={event => setFilter('dateTo', event.target.value)}
               />
             </div>
-
-            {/* Results summary */}
-            <div className="mt-4 text-sm text-gray-500 dark:text-gray-400">
-              Showing {filteredLogs.length} results
-            </div>
+            {invalidRange && <p role="alert" className="text-sm text-danger">Choose an end date on or after the start date.</p>}
           </div>
-
-          {/* Audit Logs Table with Virtual Scrolling */}
-          <div className="bg-white dark:bg-gray-800 shadow rounded-lg overflow-hidden">
-            {/* Table Header */}
-            <div className="bg-gray-50 dark:bg-gray-700">
-              <div className="grid grid-cols-6 gap-4 px-6 py-3">
-                <div className="text-left text-xs font-medium text-gray-500 dark:text-gray-400 uppercase tracking-wider">
-                  Timestamp
-                </div>
-                <div className="text-left text-xs font-medium text-gray-500 dark:text-gray-400 uppercase tracking-wider">
-                  User
-                </div>
-                <div className="text-left text-xs font-medium text-gray-500 dark:text-gray-400 uppercase tracking-wider">
-                  Action
-                </div>
-                <div className="text-left text-xs font-medium text-gray-500 dark:text-gray-400 uppercase tracking-wider">
-                  Resource
-                </div>
-                <div className="text-left text-xs font-medium text-gray-500 dark:text-gray-400 uppercase tracking-wider">
-                  Status
-                </div>
-                <div className="text-right text-xs font-medium text-gray-500 dark:text-gray-400 uppercase tracking-wider">
-                  IP Address
-                </div>
-              </div>
-            </div>
-
-            {/* Virtual List */}
-            {filteredLogs.length > 0 ? (
-              <AuditLogVirtualList
-                items={filteredLogs}
-                itemHeight={88} // Approximate height of each row (py-4 + content)
-                height={600} // Height of the scrollable container
-                renderItem={(log) => (
-                  <div className="grid grid-cols-6 gap-4 px-6 py-4 border-b border-gray-200 dark:border-gray-700 hover:bg-gray-50 dark:hover:bg-gray-700">
-                    <div className="text-sm text-gray-500 dark:text-gray-400">
-                      {formatDate(log.timestamp)}
-                    </div>
-                    <div>
-                      <div className="text-sm font-medium text-gray-900 dark:text-white">{log.userName}</div>
-                      <div className="text-sm text-gray-500 dark:text-gray-400">{log.userId}</div>
-                    </div>
-                    <div>
-                      <span className="px-2 inline-flex text-xs leading-5 font-semibold rounded-full bg-amber-100 text-amber-800 dark:bg-amber-900/30 dark:text-amber-400">
-                        {log.action.toUpperCase()}
-                      </span>
-                    </div>
-                    <div>
-                      <div className="text-sm font-medium text-gray-900 dark:text-white">{log.resourceType}</div>
-                      {log.resourceName && (
-                        <div className="text-sm text-gray-500 dark:text-gray-400">{log.resourceName}</div>
-                      )}
-                    </div>
-                    <div>
-                      <span className={`px-2 inline-flex text-xs leading-5 font-semibold rounded-full ${
-                        log.status === 'success'
-                          ? 'bg-green-100 text-green-800 dark:bg-green-900/30 dark:text-green-400'
-                          : log.status === 'warning'
-                          ? 'bg-yellow-100 text-yellow-800 dark:bg-yellow-900/30 dark:text-yellow-400'
-                          : 'bg-red-100 text-red-800 dark:bg-red-900/30 dark:text-red-400'
-                      }`}>
-                        {log.status.toUpperCase()}
-                      </span>
-                      {log.details && (
-                        <div className="text-xs text-gray-500 dark:text-gray-400 mt-1">{log.details}</div>
-                      )}
-                    </div>
-                    <div className="text-right text-sm text-gray-500 dark:text-gray-400">
-                      <div>{log.ipAddress}</div>
-                      <div className="text-xs">{log.location}</div>
-                    </div>
-                  </div>
-                )}
-                emptyComponent={
-                  <div className="text-center py-12">
-                    <p className="text-gray-500 dark:text-gray-400">No audit logs found</p>
-                  </div>
-                }
-              />
-            ) : (
-              <div className="text-center py-12">
-                <p className="text-gray-500 dark:text-gray-400">No audit logs found</p>
-              </div>
-            )}
+          <div ref={listTop} tabIndex={-1} className="mb-3 flex flex-wrap items-center justify-between gap-2 text-sm text-content-secondary">
+            <span role="status">Showing {filteredLogs.length} {filteredLogs.length === 1 ? 'result' : 'results'}</span>
+            {pageCount > 1 && <span>Page {currentPage} of {pageCount}</span>}
           </div>
+          {visibleLogs.length ? (
+            <ul aria-label="Audit log entries" className="divide-y divide-border rounded-xl border border-border bg-surface-raised shadow-sm">
+              {visibleLogs.map(log => (
+                <li key={log.id} className="grid min-w-0 gap-3 p-4 text-sm [overflow-wrap:anywhere] sm:grid-cols-2 xl:grid-cols-[1fr_1fr_1.25fr_1fr]">
+                  <div>
+                    <div className="flex flex-wrap items-center gap-2 font-semibold">
+                      <span>{log.action.toUpperCase()}</span>
+                      <span className={`rounded-full px-2 py-0.5 text-xs font-medium ${
+                        log.status === 'success' ? 'bg-success-subtle text-success-subtle-foreground' :
+                        log.status === 'warning' ? 'bg-warning-subtle text-warning-subtle-foreground' :
+                        'bg-danger-subtle text-danger-subtle-foreground'
+                      }`}>{log.status.toUpperCase()}</span>
+                    </div>
+                    <time className="mt-1 block text-xs text-content-secondary" dateTime={log.timestamp}>{formatDate(log.timestamp)}</time>
+                  </div>
+                  <div>
+                    <p className="font-medium">{log.userName}</p>
+                    <p className="mt-1 text-xs text-content-secondary">{log.userId}</p>
+                  </div>
+                  <div>
+                    <p className="font-medium">{log.resourceName || log.resourceType}</p>
+                    {log.resourceName && <p className="mt-1 text-xs text-content-secondary">{log.resourceType}</p>}
+                  </div>
+                  <div className="text-content-secondary xl:text-right">
+                    <p className="tabular-nums">{log.ipAddress}</p>
+                    <p className="mt-1 text-xs">{log.location}</p>
+                  </div>
+                  {log.details && <p className="rounded-lg bg-surface px-3 py-2 text-sm text-content-secondary sm:col-span-2 xl:col-span-4">{log.details}</p>}
+                </li>
+              ))}
+            </ul>
+          ) : !invalidRange && <p className="py-8 text-center text-sm text-content-secondary">No audit logs found</p>}
+          {pageCount > 1 && <nav aria-label="Audit log pages" className="mt-4 flex items-center justify-between gap-2 text-sm">
+            <button type="button" className="min-h-10 rounded-lg border border-border px-4 disabled:opacity-50" disabled={currentPage === 1} onClick={() => moveTo(currentPage - 1)}>Previous</button>
+            <button type="button" className="min-h-10 rounded-lg border border-border px-4 disabled:opacity-50" disabled={currentPage === pageCount} onClick={() => moveTo(currentPage + 1)}>Next</button>
+          </nav>}
         </ReportStatus>
       </div>
     </ReportPage>

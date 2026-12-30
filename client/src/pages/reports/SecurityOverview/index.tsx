@@ -1,3 +1,4 @@
+import { Link } from 'react-router-dom';
 import React, { useState, useRef } from 'react';
 import ReportPage from '@/components/reports/ReportPage';
 import { ReportStatus } from '@/components/reports/ReportStatus';
@@ -65,9 +66,9 @@ const SecurityOverviewPage: React.FC = () => {
       exportData={getExportData()}
       contentSelector="#security-overview-content"
       actions={
-        <div className="flex items-center space-x-2">
+        <div className="flex flex-wrap items-center gap-2">
           <label className="text-sm text-gray-600 dark:text-gray-300">Time Range:</label>
-          <select
+          <select aria-label="Time range"
             value={timeRange}
             onChange={(e) => setTimeRange(e.target.value as '7d' | '30d' | '90d')}
             className="bg-white dark:bg-gray-700 border border-gray-300 dark:border-gray-600 text-gray-700 dark:text-gray-200 rounded-md px-3 py-1 text-sm"
@@ -239,7 +240,7 @@ const SecurityOverviewPage: React.FC = () => {
                       </td>
                       <td className="px-6 py-4 whitespace-nowrap text-sm text-gray-500 dark:text-gray-400">{item.lastChecked}</td>
                       <td className="px-6 py-4 whitespace-nowrap text-right text-sm font-medium">
-                        <a href="#" className="text-amber-700 hover:text-amber-900 dark:text-amber-400 dark:hover:text-amber-300">View Report</a>
+                        <Link to={`/reports/compliance?framework=${encodeURIComponent(item.framework)}`} className="text-amber-700 hover:text-amber-900 dark:text-amber-400 dark:hover:text-amber-300" aria-label={`View report for ${item.framework}`}>View Report</Link>
                       </td>
                     </tr>
                   ))}

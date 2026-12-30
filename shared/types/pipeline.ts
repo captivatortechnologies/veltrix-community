@@ -119,6 +119,7 @@ export interface DriftDiff {
 }
 
 export interface DriftResult {
+  checked?: boolean
   hasDrift: boolean
   diffs: DriftDiff[]
 }

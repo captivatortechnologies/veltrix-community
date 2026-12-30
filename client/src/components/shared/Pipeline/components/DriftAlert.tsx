@@ -6,6 +6,7 @@ import { DriftDiffTable } from './DriftDiffTable'
 
 interface DriftAlertProps {
   drift: DriftRecord
+  busy?: boolean
   onResolve?: (driftId: string, action: string) => void
 }
 
@@ -35,7 +36,7 @@ function summarizeActor(diffs: DriftDiff[]): { name: string; email?: string; whe
   }
 }
 
-const DriftAlert: React.FC<DriftAlertProps> = ({ drift, onResolve }) => {
+const DriftAlert: React.FC<DriftAlertProps> = ({ drift, busy, onResolve }) => {
   const [expanded, setExpanded] = useState(false)
   const config = DRIFT_SEVERITY_CONFIG[drift.severity]
   const Icon = config.icon
@@ -44,14 +45,17 @@ const DriftAlert: React.FC<DriftAlertProps> = ({ drift, onResolve }) => {
   return (
     <div className={`rounded-lg border ${config.borderColor} ${config.bgColor} p-4`}>
       {/* Header */}
-      <div className="flex items-start justify-between">
-        <div className="flex items-start gap-3">
-          <Icon className={`w-5 h-5 mt-0.5 ${config.textColor}`} />
+      <div className="flex flex-wrap items-start justify-between gap-2 [overflow-wrap:anywhere]">
+        <div className="flex min-w-0 flex-1 basis-52 items-start gap-3">
+          <Icon className={`w-5 h-5 shrink-0 mt-0.5 ${config.textColor}`} />
           <div>
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
               <span className={`text-sm font-medium ${config.textColor}`}>
-                Configuration Drift - {config.label}
+                {config.label} · {drift.configTypeId}
               </span>
+              {!drift.isResolved && drift.resolvedAction === 'acknowledged' && (
+                <span className="text-xs font-medium text-content-secondary">Acknowledged · Open</span>
+              )}
               {drift.isResolved && (
                 <span className="inline-flex items-center gap-1 px-1.5 py-0.5 text-xs rounded-full bg-green-100 dark:bg-green-900/30 text-green-700 dark:text-green-300">
                   <CheckCircle className="w-3 h-3" /> Resolved
@@ -63,7 +67,7 @@ const DriftAlert: React.FC<DriftAlertProps> = ({ drift, onResolve }) => {
               {drift.environment?.name ?? 'Unknown environment'} &middot; {drift.diffs.length} change
               {drift.diffs.length !== 1 ? 's' : ''} detected
             </p>
-            <p className="text-xs text-gray-400 dark:text-gray-500 mt-0.5">
+            <p className="text-xs text-content-secondary mt-0.5">
               Detected {new Date(drift.detectedAt).toLocaleString()}
             </p>
             {actor && (
@@ -82,17 +86,20 @@ const DriftAlert: React.FC<DriftAlertProps> = ({ drift, onResolve }) => {
           </div>
         </div>
         <div className="flex items-center gap-2">
-          {!drift.isResolved && onResolve && (
+          {!drift.isResolved && drift.resolvedAction !== 'acknowledged' && onResolve && (
             <button
+              disabled={busy}
               onClick={() => onResolve(drift.id, 'acknowledged')}
-              className="text-xs px-2 py-1 rounded text-gray-600 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-gray-700"
+              className="text-xs font-medium min-h-10 px-3 rounded-lg border border-current disabled:opacity-50 text-gray-600 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-gray-700"
             >
               Acknowledge
             </button>
           )}
           <button
+            aria-expanded={expanded}
+            aria-label={`${expanded ? 'Hide' : 'Show'} changes for ${drift.component?.hostname ?? drift.configTypeId}`}
             onClick={() => setExpanded(!expanded)}
-            className="text-gray-400 hover:text-gray-600 dark:hover:text-gray-300"
+            className="p-3 text-content-secondary hover:text-gray-600 dark:hover:text-gray-300"
           >
             {expanded ? <ChevronUp className="w-4 h-4" /> : <ChevronDown className="w-4 h-4" />}
           </button>

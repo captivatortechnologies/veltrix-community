@@ -1,7 +1,8 @@
-import React from 'react';
+import { Sparkles } from 'lucide-react'
+import React, { useState } from 'react';
 import { Link } from 'react-router-dom';
 import { Shield, Building, Key, FileText, Network, Cloud, Radio, Mail, Ticket, Activity, ChevronRight, type LucideIcon } from 'lucide-react';
-import { Card, CardBody } from '../../components/shared/Card';
+import { DirectorySearch } from '../../components/ui/DirectorySearch';
 import { useBrand, type BrandConfig } from '../../brand';
 
 interface SettingsLink {
@@ -47,14 +48,21 @@ function getSettingsLinks(brand: BrandConfig): SettingsLink[] {
       icon: Network,
       iconClassName: 'bg-cyan-100 text-cyan-600 dark:bg-cyan-900/30 dark:text-cyan-400',
       title: 'Connectivity (ZTNA)',
-      description: 'Zero-Trust Network Access providers used platform-wide to reach your deployment targets.',
+      description: 'Set up secure connections to deployment targets.',
+    },
+    {
+      to: '/settings/ai',
+      icon: Sparkles,
+      iconClassName: 'bg-info-subtle text-info',
+      title: 'AI',
+      description: 'Configure Copilot models and review API access for AI agents.',
     },
     {
       to: '/settings/ticketing',
       icon: Ticket,
       iconClassName: 'bg-amber-100 text-amber-700 dark:bg-amber-900/30 dark:text-amber-400',
       title: 'Ticketing',
-      description: 'Connect ServiceNow, Zendesk, or another provider to link configurations to change/issue tickets.',
+      description: 'Link configurations to tickets in ServiceNow, Zendesk or another provider.',
     },
     {
       to: '/settings/cloud-accounts',
@@ -75,7 +83,7 @@ function getSettingsLinks(brand: BrandConfig): SettingsLink[] {
       icon: Activity,
       iconClassName: 'bg-indigo-100 text-indigo-600 dark:bg-indigo-900/30 dark:text-indigo-400',
       title: 'Drift Detection',
-      description: 'Set how often the scheduled check looks for configuration changes made outside the pipeline.',
+      description: 'Schedule checks for changes made outside the pipeline.',
     },
     {
       to: '/settings/logs',
@@ -87,44 +95,51 @@ function getSettingsLinks(brand: BrandConfig): SettingsLink[] {
   ];
 }
 
-/**
- * Settings landing page. Replaces the previous inline `<div>Settings
- * Dashboard</div>` placeholder with a real hub linking out to every settings
- * sub-page, mirroring the pattern already used by `pages/reports`.
- */
+const sections = [
+  { title: 'Organization & access', paths: ['/settings/organization', '/access-control', '/settings/keys-token', '/settings/email'] },
+  { title: 'Infrastructure', paths: ['/settings/connectivity', '/settings/cloud-accounts', '/settings/remote-access'] },
+  { title: 'Operations', paths: ['/settings/drift-detection', '/settings/ticketing', '/settings/ai', '/settings/logs'] },
+];
+
 const SettingsPage: React.FC = () => {
-  const brand = useBrand();
-  const settingsLinks = getSettingsLinks(brand);
+  const [search, setSearch] = useState('');
+  const links = getSettingsLinks(useBrand());
+  const query = search.trim().toLowerCase();
+  const groups = sections.map(section => ({
+    title: section.title,
+    items: links.filter(item => section.paths.includes(item.to) &&
+      [item.title, item.description, section.title].join(' ').toLowerCase().includes(query)),
+  }));
+  const count = groups.reduce((sum, group) => sum + group.items.length, 0);
 
   return (
-    <div>
-      <div className="mb-6">
-        <h1 className="text-2xl font-bold text-gray-900 dark:text-white">Settings</h1>
-        <p className="mt-1 text-sm text-gray-600 dark:text-gray-400">
-          Manage your organization, access control, and platform configuration.
-        </p>
-      </div>
-
-      <div className="grid grid-cols-1 gap-4 md:grid-cols-2 lg:grid-cols-3">
-        {settingsLinks.map(({ to, icon: Icon, iconClassName, title, description }) => (
-          <Link
-            key={to}
-            to={to}
-            className="block rounded-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-500 focus-visible:ring-offset-2 dark:focus-visible:ring-offset-gray-900"
-          >
-            <Card variant="bordered" className="h-full transition-shadow hover:shadow-md">
-              <CardBody className="flex items-start gap-4">
-                <span className={`flex h-10 w-10 flex-shrink-0 items-center justify-center rounded-lg ${iconClassName}`}>
-                  <Icon size={20} aria-hidden="true" />
-                </span>
-                <div className="min-w-0 flex-1">
-                  <h2 className="font-semibold text-gray-900 dark:text-white">{title}</h2>
-                  <p className="mt-1 text-sm text-gray-500 dark:text-gray-400">{description}</p>
-                </div>
-                <ChevronRight size={18} className="mt-1 flex-shrink-0 text-gray-300 dark:text-gray-600" aria-hidden="true" />
-              </CardBody>
-            </Card>
-          </Link>
+    <div className="mx-auto max-w-7xl space-y-6">
+      <h1 className="text-2xl font-bold text-content-primary sm:text-3xl">Settings</h1>
+      <DirectorySearch label="Search settings" placeholder="Find settings by name or task" value={search} onChange={setSearch}
+        result={query ? count + ' of ' + links.length + ' settings' : links.length + ' settings'} />
+      {count === 0 && <div className="rounded-xl border border-border bg-surface-raised p-6 text-center">
+        <h2 className="font-semibold">No matching settings</h2>
+        <p className="mt-1 text-sm text-content-secondary">Try a different term or clear the search.</p>
+      </div>}
+      <div className="grid items-start gap-6 xl:grid-cols-3">
+        {groups.filter(group => group.items.length > 0).map(group => (
+          <section key={group.title} className="min-w-0 space-y-3">
+            <h2 className="text-lg font-semibold text-content-primary">{group.title}</h2>
+            <div className="divide-y divide-border rounded-xl border border-border bg-surface-raised shadow-sm">
+              {group.items.map(({ to, icon: Icon, iconClassName, title, description }) => (
+                <Link key={to} to={to} className="group flex items-start gap-3 p-4 first:rounded-t-xl last:rounded-b-xl hover:bg-surface-hover focus-visible:ring-2 focus-visible:ring-primary">
+                  <span className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-lg ${iconClassName}`}>
+                    <Icon size={18} aria-hidden />
+                  </span>
+                  <div className="min-w-0 flex-1 [overflow-wrap:anywhere]">
+                    <h3 className="font-semibold text-content-primary">{title}</h3>
+                    <p className="mt-1 text-sm text-content-secondary">{description}</p>
+                  </div>
+                  <ChevronRight size={16} className="mt-1 shrink-0 text-content-secondary group-hover:text-primary" aria-hidden />
+                </Link>
+              ))}
+            </div>
+          </section>
         ))}
       </div>
     </div>

@@ -1,5 +1,5 @@
-import React, { useState, useEffect, useMemo, useCallback } from 'react'
-import { useNavigate, useSearchParams } from 'react-router-dom'
+import React, { useState, useEffect, useMemo } from 'react'
+import { Link, useNavigate, useSearchParams } from 'react-router-dom'
 import {
   Package,
   Search,
@@ -146,7 +146,7 @@ const MarketplaceCard: React.FC<MarketplaceCardProps> = ({
   onOpen,
 }) => (
   <div
-    className={`group bg-surface-raised border border-border rounded-lg p-5 flex flex-col gap-3 hover:shadow-md transition-shadow ${item.enabled && onOpen ? 'cursor-pointer hover:border-primary/40' : ''}`}
+    className={`group min-w-0 bg-surface-raised border border-border rounded-xl p-4 sm:p-5 flex flex-col gap-3 hover:shadow-md transition-shadow ${item.enabled && onOpen ? 'cursor-pointer hover:border-primary/40' : ''}`}
     onClick={(e) => {
       // Only navigate if clicking on the card body, not on buttons
       if (item.enabled && onOpen && (e.target as HTMLElement).closest('button') === null) {
@@ -155,7 +155,7 @@ const MarketplaceCard: React.FC<MarketplaceCardProps> = ({
     }}
   >
     {/* Header */}
-    <div className="flex items-start justify-between gap-2">
+    <div className="flex flex-wrap items-start justify-between gap-2">
       <div className="flex items-center gap-3 min-w-0">
         {item.logoUrl ? (
           // Brand logo (light + dark variants) — theme-aware, sized to the card.
@@ -184,7 +184,14 @@ const MarketplaceCard: React.FC<MarketplaceCardProps> = ({
           </div>
         )}
         <div className="min-w-0">
-          <h3 className="font-semibold text-content-primary truncate">{item.name}</h3>
+          <h2 className="font-semibold text-content-primary [overflow-wrap:anywhere]">
+            {item.enabled && onOpen ? (
+              <button type="button" onClick={onOpen} aria-label={`Open ${item.name}`}
+                className="rounded-sm text-left hover:underline focus-visible:ring-2 focus-visible:ring-primary">
+                {item.name}
+              </button>
+            ) : item.name}
+          </h2>
           <p className="text-xs text-content-tertiary flex items-center gap-1 flex-wrap">
             {item.version && <span>v{item.version}</span>}
             <span>&middot; {item.vendor}</span>
@@ -200,17 +207,21 @@ const MarketplaceCard: React.FC<MarketplaceCardProps> = ({
           </p>
         </div>
       </div>
-      {item.enabled && (
+      {item.enabled ? (
         <div className="flex flex-col items-end gap-1 flex-shrink-0">
           <span className="flex items-center gap-1 text-xs text-success">
             <CheckCircle2 className="w-3.5 h-3.5" aria-hidden="true" /> Enabled
           </span>
           {onOpen && (
-            <span className="flex items-center gap-0.5 text-[10px] text-primary opacity-0 group-hover:opacity-100 transition-opacity">
-              Open <ArrowUpRight className="w-3 h-3" aria-hidden="true" />
+            <span aria-hidden="true" className="flex items-center gap-1 text-xs text-content-secondary">
+              Open <ArrowUpRight className="h-3 w-3" aria-hidden />
             </span>
           )}
         </div>
+      ) : (
+        <span className="rounded-full bg-surface px-2 py-1 text-xs font-medium text-content-secondary">
+          {item.kind === 'app' && item.installed ? 'Disabled' : 'Available'}
+        </span>
       )}
     </div>
 
@@ -242,13 +253,13 @@ const MarketplaceCard: React.FC<MarketplaceCardProps> = ({
         )}
       </div>
 
-      <div className="flex items-center gap-1">
+      <div className="flex flex-wrap items-center gap-1">
         {/* Marketplace: Install or Coming Soon */}
         {item.kind === 'marketplace' && item.marketplaceEntry?.downloadUrl && onInstall && (
           <button
             onClick={onInstall}
             disabled={toggling}
-            className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-primary hover:bg-primary-subtle rounded-lg transition-colors disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
+            className="flex min-h-10 items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-primary hover:bg-primary-subtle rounded-lg transition-colors disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
           >
             {toggling ? (
               <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />
@@ -268,11 +279,11 @@ const MarketplaceCard: React.FC<MarketplaceCardProps> = ({
         {item.kind === 'app' && item.enabled && item.hasSettings && onSettings && (
           <button
             onClick={onSettings}
-            className="p-1.5 text-content-tertiary hover:text-content-primary hover:bg-surface-hover rounded-md transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
+            className="inline-flex min-h-10 items-center gap-1.5 px-2 text-xs font-medium text-content-secondary hover:text-content-primary hover:bg-surface-hover rounded-md transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
             title="Settings"
             aria-label={`${item.name} settings`}
           >
-            <Settings className="w-3.5 h-3.5" aria-hidden="true" />
+            <Settings className="w-3.5 h-3.5" aria-hidden="true" /> Settings
           </button>
         )}
 
@@ -294,7 +305,7 @@ const MarketplaceCard: React.FC<MarketplaceCardProps> = ({
             onClick={onToggle}
             disabled={toggling}
             aria-label={`${item.enabled ? 'Disable' : 'Enable'} ${item.name}`}
-            className={`flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg transition-colors focus-visible:outline-none focus-visible:ring-2 ${
+            className={`flex min-h-10 items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg transition-colors focus-visible:outline-none focus-visible:ring-2 ${
               item.enabled
                 ? 'text-danger hover:bg-danger-subtle focus-visible:ring-danger'
                 : 'text-success hover:bg-success-subtle focus-visible:ring-success'
@@ -353,9 +364,9 @@ const AppManagementPage: React.FC = () => {
   const [categories, setCategories] = useState<string[]>([])
 
   // Filter state
-  const [search, setSearch] = useState('')
-  const [vendorFilter, setVendorFilter] = useState('')
-  const [categoryFilter, setCategoryFilter] = useState('')
+  const search = searchParams.get('q') ?? ''
+  const vendorFilter = searchParams.get('vendor') ?? ''
+  const categoryFilter = searchParams.get('category') ?? ''
   // The status filter's source of truth is the URL's `status` query param (not
   // component state) so the filter is deep-linkable — landing on
   // `/apps?status=installed` (e.g. via the sidebar's "Installed Apps" link)
@@ -365,23 +376,15 @@ const AppManagementPage: React.FC = () => {
   // must be visible on first load, not hidden behind a filter the user has to discover.
   const statusFilter = parseStatusFilter(searchParams.get(STATUS_QUERY_PARAM))
 
-  const setStatusFilter = useCallback(
-    (next: StatusFilter) => {
-      setSearchParams(
-        (prev) => {
-          const params = new URLSearchParams(prev)
-          if (next === 'all') {
-            params.delete(STATUS_QUERY_PARAM) // keep the URL clean for the default state
-          } else {
-            params.set(STATUS_QUERY_PARAM, next)
-          }
-          return params
-        },
-        { replace: true } // filter clicks replace the current history entry, they don't stack up
-      )
-    },
-    [setSearchParams]
-  )
+  const updateFilters = (changes: Record<string, string>) => {
+    const next = new URLSearchParams(searchParams)
+    for (const [key, value] of Object.entries(changes)) {
+      if (value) next.set(key, value)
+      else next.delete(key)
+    }
+    setSearchParams(next, { replace: true })
+  }
+  const hasFilters = Boolean(search || vendorFilter || categoryFilter || statusFilter !== 'all')
 
   // ---- Data fetching ----
 
@@ -606,7 +609,7 @@ const AppManagementPage: React.FC = () => {
 
   const filtered = useMemo(() => {
     return items.filter((item) => {
-      const q = search.toLowerCase()
+      const q = search.trim().toLowerCase()
       const matchesSearch =
         !q ||
         item.name.toLowerCase().includes(q) ||
@@ -683,7 +686,7 @@ const AppManagementPage: React.FC = () => {
             </p>
           </div>
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           <Button
             variant="primary"
             size="md"
@@ -708,29 +711,30 @@ const AppManagementPage: React.FC = () => {
       {error && (
         <div className="bg-danger-subtle border border-danger/30 rounded-lg px-4 py-3 flex items-center gap-2 text-danger-subtle-foreground">
           <AlertCircle className="h-5 w-5 flex-shrink-0" aria-hidden="true" />
-          <span className="text-sm">{error}</span>
+          <span role="alert" className="min-w-0 text-sm [overflow-wrap:anywhere]">{error}</span>
+          {!actionError && <button type="button" className="ml-auto min-h-10 font-medium underline" onClick={handleRefresh} disabled={loading}>Retry</button>}
         </div>
       )}
 
-      {/* Filters */}
-      <div className="flex flex-col md:flex-row items-start md:items-center gap-4">
-        <div className="flex-1 max-w-md">
+      <section aria-label="Marketplace filters" className="grid min-w-0 gap-3 rounded-xl border border-border bg-surface-raised p-4 shadow-sm sm:grid-cols-2 xl:grid-cols-[1fr_12rem_12rem]">
+        <div className="min-w-0 sm:col-span-2 xl:col-span-1">
           <Input
             type="text"
             aria-label="Search apps by name, vendor, or category"
-            placeholder="Search by name, vendor, or category..."
+            placeholder="Search by name, vendor or category"
             value={search}
-            onChange={(e) => setSearch(e.target.value)}
+            onChange={(e) => updateFilters({ q: e.target.value })}
+            onKeyDown={event => { if (event.key === 'Escape') updateFilters({ q: '' }) }}
             leftIcon={<Search className="w-4 h-4" aria-hidden="true" />}
           />
         </div>
 
-        <div className="md:w-44">
+        <div className="min-w-0">
           <Select
             aria-label="Filter by vendor"
             placeholder="All Vendors"
             value={vendorFilter}
-            onChange={setVendorFilter}
+            onChange={vendor => updateFilters({ vendor })}
             // "All Vendors" is a real, keyboard-selectable option (not just the
             // placeholder) so the filter can be cleared from within the dropdown -
             // Select has no separate "clear" affordance once a value is chosen.
@@ -738,38 +742,41 @@ const AppManagementPage: React.FC = () => {
           />
         </div>
 
-        <div className="md:w-44">
+        <div className="min-w-0">
           <Select
             aria-label="Filter by category"
             placeholder="All Categories"
             value={categoryFilter}
-            onChange={setCategoryFilter}
+            onChange={category => updateFilters({ category })}
             options={[{ value: '', label: 'All Categories' }, ...allCategories.map((c) => ({ value: c, label: c }))]}
           />
         </div>
 
-        <div className="flex rounded-lg border border-border overflow-hidden" role="group" aria-label="Filter by status">
-          {STATUS_FILTERS.map((s) => (
-            <button
-              key={s}
-              onClick={() => setStatusFilter(s)}
-              aria-pressed={statusFilter === s}
-              className={`px-4 py-2 text-sm font-medium capitalize transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-inset ${
-                statusFilter === s
-                  ? 'bg-primary text-primary-foreground'
-                  : 'bg-surface-raised text-content-secondary hover:bg-surface-hover'
-              }`}
-            >
-              {s}
-            </button>
-          ))}
+        <div className="col-span-full flex flex-wrap items-center justify-between gap-3">
+          <div className="grid w-full grid-cols-2 gap-1 rounded-lg bg-surface p-1 sm:w-auto sm:grid-cols-4" role="group" aria-label="Filter by status">
+            {STATUS_FILTERS.map(s => (
+              <button key={s} type="button" aria-pressed={statusFilter === s}
+                onClick={() => updateFilters({ [STATUS_QUERY_PARAM]: s === 'all' ? '' : s })}
+                className={`min-h-10 rounded-md px-3 text-sm font-medium capitalize focus-visible:ring-2 focus-visible:ring-primary ${statusFilter === s
+                  ? 'bg-primary text-primary-foreground shadow-sm'
+                  : 'text-content-secondary hover:bg-surface-hover'}`}>
+                {s}
+              </button>
+            ))}
+          </div>
+          <div className="flex flex-wrap items-center gap-x-4 text-sm">
+            {!loading && <span aria-live="polite" className="text-content-secondary">{filtered.length} of {items.length} {items.length === 1 ? 'result' : 'results'}</span>}
+            {hasFilters && <button type="button" className="min-h-10 font-medium underline underline-offset-2"
+              onClick={() => updateFilters({ q: '', category: '', vendor: '', status: '' })}>Clear filters</button>}
+            <Link to="/apps" className="inline-flex min-h-10 items-center font-medium underline underline-offset-2">Installed apps</Link>
+          </div>
         </div>
-      </div>
+      </section>
 
       {/* Grid */}
       {loading ? (
         <div
-          className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4"
+          className="grid grid-cols-1 gap-4 lg:grid-cols-2 2xl:grid-cols-3"
           role="status"
           aria-label="Loading apps and integrations"
         >
@@ -777,20 +784,20 @@ const AppManagementPage: React.FC = () => {
             <SkeletonCard key={i} className="border border-border" />
           ))}
         </div>
-      ) : filtered.length === 0 ? (
+      ) : filtered.length === 0 && (appsError || toolsError) ? null : filtered.length === 0 ? (
         <div className="bg-surface-raised border border-border rounded-lg">
           <EmptyState
             icon={<Package size={40} aria-hidden="true" />}
             title="No results found"
             description={
-              search || vendorFilter || categoryFilter
+              hasFilters
                 ? 'Try adjusting your search or filters.'
                 : 'No apps or integrations are available yet.'
             }
           />
         </div>
       ) : (
-        <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
+        <div className="grid grid-cols-1 gap-4 lg:grid-cols-2 2xl:grid-cols-3">
           {filtered.map((item) => (
             <MarketplaceCard
               key={item.key}

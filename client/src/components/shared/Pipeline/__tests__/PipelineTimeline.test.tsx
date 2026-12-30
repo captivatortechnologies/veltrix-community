@@ -34,7 +34,7 @@ describe('PipelineTimeline', () => {
 
   it('shows error state for VALIDATION_FAILED', () => {
     render(<PipelineTimeline currentStatus="VALIDATION_FAILED" />)
-    expect(screen.getByText('Failed')).toBeTruthy()
+    expect(screen.getByText('Validation failed')).toBeTruthy()
   })
 
   it('shows paused state for DEPLOYMENT_PAUSED', () => {

@@ -60,7 +60,21 @@ export interface ValidationResult {
   warnings: Array<{ field: string; message: string; code: string }>
 }
 
+export type RunScope = 'active' | 'failed' | 'paused'
+
+export interface PipelineRun {
+  id: string
+  canvasId: string
+  startedAt: string
+  status: DeploymentStatus
+  canvas: { name: string; toolType: string; entityType: string }
+  environment: { name: string }
+}
+
 export interface Deployment {
+  recovery?: { version?: number; blockedReason?: string; newerRunId?: string }
+  startedAt?: string
+  error?: string | null
   id: string
   canvasId: string
   environmentId: string
@@ -72,7 +86,7 @@ export interface Deployment {
   createdAt: string
   completedAt: string | null
   environment: { id: string; name: string }
-  triggeredBy: { id: string; name: string; email: string }
+  triggeredBy: { id: string; name: string; email: string } | null
   logs?: DeploymentLog[]
   canvas?: { name: string; toolType: string; entityType: string }
 }
@@ -104,6 +118,8 @@ export interface DriftDiff {
 }
 
 export interface DriftRecord {
+  canvasId?: string | null
+  acknowledgedAt?: string | null
   id: string
   appId: string
   configTypeId: string
@@ -138,6 +154,7 @@ export interface CanvasDriftResponse {
   checkState?: 'IDLE' | 'CHECKING'
   /** ISO timestamp the most recent on-demand check finished. */
   lastDriftCheckAt?: string | null
+  lastDriftCheckError?: string | null
   /** True when a "Check drift now" was queued (async) rather than run inline. */
   queued?: boolean
   /** True when the check ran inline (no job runner) and `data` is fresh. */
@@ -207,6 +224,9 @@ async function handleResponse<T>(response: Response): Promise<T> {
   return response.json()
 }
 
+export const PIPELINE_SUMMARY_QUERY_KEY = ['pipeline-summary'] as const
+export const DRIFT_QUERY_KEY = ['pipeline-drift'] as const
+
 export const pipelineApi = {
   // Canvas pipeline actions
   validate: async (canvasId: string): Promise<ValidationResult> => {
@@ -238,10 +258,35 @@ export const pipelineApi = {
     return handleResponse(res)
   },
 
+  getEnvironments: async (): Promise<Array<{ id: string; name: string }>> => {
+    const res = await fetch(`${API_URL}/pipeline/environments`, { headers: getAuthHeaders() })
+    return handleResponse(res)
+  },
+
+  listDeployments: async (
+    scope: RunScope, page: number, week: boolean,
+    filters: { search?: string; environmentId?: string } = {},
+  ): Promise<PaginatedResponse<PipelineRun>> => {
+    const params = new URLSearchParams({ scope, page: String(page) })
+    if (filters.search) params.set('search', filters.search)
+    if (filters.environmentId) params.set('environmentId', filters.environmentId)
+    if (scope === 'failed' && week) params.set('days', '7')
+    const res = await fetch(`${API_URL}/pipeline/deployments?${params}`, { headers: getAuthHeaders() })
+    return handleResponse(res)
+  },
+
   // Deployment actions
   getDeploymentStatus: async (deploymentId: string): Promise<Deployment> => {
-    const res = await fetch(`${API_URL}/pipeline/deployments/${deploymentId}`, {
+    const res = await fetch(`${API_URL}/pipeline/deployments/${encodeURIComponent(deploymentId)}`, {
       headers: getAuthHeaders(),
+    })
+    return handleResponse(res)
+  },
+
+  retryDeployment: async (deploymentId: string): Promise<{ deploymentId: string }> => {
+    const res = await fetch(`${API_URL}/pipeline/deployments/${encodeURIComponent(deploymentId)}/retry`, {
+      method: 'POST',
+      headers: getAuthHeaders(false, true),
     })
     return handleResponse(res)
   },
@@ -264,9 +309,9 @@ export const pipelineApi = {
   },
 
   resumeDeployment: async (deploymentId: string): Promise<void> => {
-    const res = await fetch(`${API_URL}/pipeline/deployments/${deploymentId}/resume`, {
+    const res = await fetch(`${API_URL}/pipeline/deployments/${encodeURIComponent(deploymentId)}/resume`, {
       method: 'POST',
-      headers: getAuthHeaders(true, true),
+      headers: getAuthHeaders(false, true),
     })
     await handleResponse(res)
   },
@@ -303,11 +348,13 @@ export const pipelineApi = {
   getDriftRecords: async (params?: {
     environmentId?: string
     isResolved?: boolean
+    severity?: DriftSeverity
     page?: number
     limit?: number
-  }): Promise<PaginatedResponse<DriftRecord>> => {
+  }): Promise<PaginatedResponse<DriftRecord> & { severityCounts?: Record<DriftSeverity, number> }> => {
     const searchParams = new URLSearchParams()
     if (params?.environmentId) searchParams.set('environmentId', params.environmentId)
+    if (params?.severity) searchParams.set('severity', params.severity)
     if (params?.isResolved !== undefined) searchParams.set('isResolved', String(params.isResolved))
     if (params?.page) searchParams.set('page', String(params.page))
     if (params?.limit) searchParams.set('limit', String(params.limit))

@@ -1,4 +1,4 @@
-import React, { useState, useCallback, useMemo } from 'react';
+import React, { useState, useCallback, useEffect, useMemo } from 'react';
 import { DndContext, DragEndEvent, DragStartEvent, DragOverlay, pointerWithin, rectIntersection, CollisionDetection } from '@dnd-kit/core';
 import { Tag } from 'lucide-react';
 import { MultiSelect } from '../../MultiSelect';
@@ -6,18 +6,20 @@ import {
   ConfigurationCanvasProps,
   ConfigSection,
   ConfigField,
-  ValidationError,
   ValidationResult,
   ExportFormat,
   PaletteItem,
   FormFieldSchema,
 } from '../types';
 import { CanvasToolbar } from './CanvasToolbar';
+import { FieldNavigator, type FieldTarget } from './FieldNavigator';
+import { FieldChecks } from './FieldChecks';
 import { CanvasArea } from './CanvasArea';
 import { ToolsPalette } from './ToolsPalette';
 import { generateId } from '../utils/canvasUtils';
-import { exportToFormat } from '../utils/exportUtils';
+import { exportToFormat, downloadConfig } from '../utils/exportUtils';
 import { validateSections } from '../utils/validationUtils';
+import { prepareTemplateImport } from '../utils/prepareTemplateImport';
 import { useFileParser } from '../hooks/useFileParser';
 import { ConfigCanvasContext } from '../context';
 
@@ -37,6 +39,7 @@ export const ConfigurationCanvas: React.FC<ConfigurationCanvasProps> = ({
   entityType,
   onSave,
   onCancel,
+  onDirtyChange,
   onChange,
   title = 'Configuration Canvas',
   configName,
@@ -57,9 +60,37 @@ export const ConfigurationCanvas: React.FC<ConfigurationCanvasProps> = ({
 }) => {
   // Canvas state
   const [sections, setSections] = useState<ConfigSection[]>(initialSections);
+  const [focusTarget, setFocusTarget] = useState<FieldTarget>();
+  const root = React.useRef<HTMLDivElement>(null);
+  const jumpToField = (target: FieldTarget) => {
+    // Navigating the form should not mark a pristine configuration as edited.
+    setSections(previous => previous.map(section =>
+      section.id === target.sectionId && section.collapsed ? { ...section, collapsed: false } : section
+    ));
+    setFocusTarget(target);
+  };
+  useEffect(() => {
+    if (!focusTarget) return;
+    const frame = requestAnimationFrame(() => {
+      const row = Array.from(root.current?.querySelectorAll<HTMLElement>('[data-canvas-field]') ?? [])
+        .find(element => element.dataset.canvasField === focusTarget.fieldId);
+      if (!row) return;
+      const group = row.querySelector('[role="group"]');
+      const control = group?.querySelector<HTMLElement>(
+        'input:not([type="hidden"]):enabled, textarea:enabled, select:enabled, button:enabled, [role="combobox"]:not([aria-disabled="true"]):not([disabled])'
+      );
+      (control ?? row).focus({ preventScroll: true });
+      row.scrollIntoView?.({ block: 'center' });
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [focusTarget]);
+
   const [isDirty, setIsDirty] = useState(false);
+  useEffect(() => { onDirtyChange?.(isDirty); }, [onDirtyChange, isDirty]);
   const [isSaving, setIsSaving] = useState(false);
-  const [errors, setErrors] = useState<ValidationError[]>([]);
+  const [checked, setChecked] = useState(false);
+  const [notice, setNotice] = useState<string | null>(null);
+
 
   // Drag state
   const [activeDragItem, setActiveDragItem] = useState<PaletteItem | null>(null);
@@ -70,6 +101,7 @@ export const ConfigurationCanvas: React.FC<ConfigurationCanvasProps> = ({
   // Update sections and mark as dirty
   const updateSections = useCallback(
     (newSections: ConfigSection[]) => {
+      setNotice(null);
       setSections(newSections);
       setIsDirty(true);
       onChange?.(newSections);
@@ -110,9 +142,10 @@ export const ConfigurationCanvas: React.FC<ConfigurationCanvasProps> = ({
 
   const handleSectionChange = useCallback(
     (sectionId: string, updates: Partial<ConfigSection>) => {
-      updateSections(
-        sections.map((s) => (s.id === sectionId ? { ...s, ...updates } : s))
-      );
+      // Opening and closing a section only changes the view.
+      const next = sections.map(s => s.id === sectionId ? { ...s, ...updates } : s);
+      if (Object.keys(updates).every(key => key === 'collapsed')) setSections(next);
+      else updateSections(next);
     },
     [sections, updateSections]
   );
@@ -150,12 +183,6 @@ export const ConfigurationCanvas: React.FC<ConfigurationCanvasProps> = ({
                 ),
               }
             : s
-        )
-      );
-      // Clear validation error for this field when value changes
-      setErrors((prevErrors) =>
-        prevErrors.filter(
-          (e) => !(e.sectionId === sectionId && e.fieldId === fieldId)
         )
       );
     },
@@ -446,62 +473,46 @@ export const ConfigurationCanvas: React.FC<ConfigurationCanvasProps> = ({
   // Validation
   const validate = useCallback((): ValidationResult => {
     const result = validateSections(sections);
-    setErrors(result.errors);
+    setChecked(true);
     return result;
   }, [sections]);
 
-  const validationResult = useMemo(
-    () => ({ isValid: errors.length === 0, errors }),
-    [errors]
-  );
+  // After the first check, recompute against the current visible fields on each edit.
+  // Removing one error by id would miss dependent fields and stale range errors.
+  const validationResult = useMemo(() => checked ? validateSections(sections) : undefined, [checked, sections]);
+  const errors = validationResult?.errors ?? [];
 
   // Save handler
   const handleSave = useCallback(async () => {
     const result = validate();
-    if (!result.isValid) {
-      console.log('[ConfigurationCanvas] Validation failed');
-      return;
-    }
+    if (!result.isValid || isSaving || readOnly) return;
+    setNotice(null);
 
     setIsSaving(true);
     try {
       const exportData = exportToFormat(sections, 'json', {
-        name: title,
+        name: configName || title,
         toolType,
         entityType,
       });
       // Include selected tags in export data
       exportData.tagIds = selectedTagIds;
-      console.log('[ConfigurationCanvas] Saving data:', exportData);
       await onSave?.(exportData);
       setIsDirty(false);
+    } catch (error) {
+      setIsDirty(true);
+      setNotice(error instanceof Error ? error.message : 'Could not save this configuration. Please try again.');
     } finally {
       setIsSaving(false);
     }
-  }, [sections, title, toolType, entityType, onSave, validate, selectedTagIds]);
+  }, [sections, title, toolType, entityType, onSave, validate, selectedTagIds, isSaving, readOnly, configName]);
 
   // Export handler
   const handleExport = useCallback(
     (format: ExportFormat) => {
-      const exportData = exportToFormat(sections, format, {
-        name: title,
-        toolType,
-        entityType,
-      });
-      // Download the file
-      const blob = new Blob([JSON.stringify(exportData, null, 2)], {
-        type: 'application/json',
-      });
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = `${title.toLowerCase().replace(/\s+/g, '-')}.${format}`;
-      document.body.appendChild(a);
-      a.click();
-      document.body.removeChild(a);
-      URL.revokeObjectURL(url);
+      downloadConfig(sections, format, { name: configName || title, toolType, entityType });
     },
-    [sections, title, toolType, entityType]
+    [sections, title, toolType, entityType, configName]
   );
 
   // File upload handler
@@ -509,14 +520,25 @@ export const ConfigurationCanvas: React.FC<ConfigurationCanvasProps> = ({
     async (file: File) => {
       try {
         const parsedSections = await parseFile(file);
-        // Append or replace sections (for now, replace all)
-        updateSections(parsedSections.map((s, index) => ({ ...s, order: index })));
+        if (!parsedSections.length) {
+          setNotice('This file contains no configuration sections. Your current work is unchanged.');
+          return;
+        }
+        if (!showPalette && !createItem) {
+          setNotice('The configuration template is unavailable. Reload it before importing a file.');
+          return;
+        }
+        const next = createItem
+          ? prepareTemplateImport(parsedSections, sections, { createItem, minItems, maxItems, repeatable })
+          : parsedSections.map((s, index) => ({ ...s, order: index }));
+        if (sections.length && !window.confirm('Replace all current sections with the contents of this file?')) return;
+        updateSections(next);
+        setChecked(Boolean(createItem));
       } catch (error) {
-        console.error('Failed to parse file:', error);
-        // Could show a toast notification here
+        setNotice(error instanceof Error ? error.message : 'Could not read the file. Your current work is unchanged.');
       }
     },
-    [parseFile, updateSections]
+    [parseFile, updateSections, sections, showPalette, createItem, minItems, maxItems, repeatable]
   );
 
   return (
@@ -529,6 +551,7 @@ export const ConfigurationCanvas: React.FC<ConfigurationCanvasProps> = ({
       onDragEnd={handleDragEnd}
     >
       <div
+        ref={root}
         className={`flex flex-col min-h-full bg-gray-50 dark:bg-gray-900 ${className}`}
       >
         {/* Toolbar */}
@@ -536,7 +559,9 @@ export const ConfigurationCanvas: React.FC<ConfigurationCanvasProps> = ({
           <CanvasToolbar
             title={title}
             configName={configName}
-            onConfigNameChange={onConfigNameChange}
+            readOnly={readOnly}
+            onCheck={validate}
+            onConfigNameChange={!readOnly && onConfigNameChange ? name => { setIsDirty(true); onConfigNameChange(name); } : undefined}
             onSave={handleSave}
             onCancel={onCancel ?? (() => {})}
             onExport={handleExport}
@@ -547,10 +572,15 @@ export const ConfigurationCanvas: React.FC<ConfigurationCanvasProps> = ({
           />
         )}
 
+        {notice && <div role="alert" className="border-b border-border bg-danger-subtle px-4 py-3 text-sm text-danger-subtle-foreground [overflow-wrap:anywhere]">{notice}</div>}
+        {validationResult && (
+          <FieldChecks sections={sections} errors={errors} onJump={jumpToField} />
+        )}
+
         {/* Environment/Tags selector */}
         {availableTags.length > 0 && onTagsChange && !readOnly && (
           <div className="px-4 py-3 bg-white dark:bg-gray-800 border-b border-gray-200 dark:border-gray-700">
-            <div className="flex items-center gap-3">
+            <div className="flex flex-col items-stretch gap-2 sm:flex-row sm:items-center sm:gap-3">
               <div className="flex flex-shrink-0 items-center gap-2 text-sm font-medium text-gray-700 dark:text-gray-300">
                 <Tag className="w-4 h-4" />
                 <span>Environments:</span>
@@ -561,7 +591,7 @@ export const ConfigurationCanvas: React.FC<ConfigurationCanvasProps> = ({
                   placeholder="Select environments…"
                   options={availableTags.map((tag) => ({ value: tag.id, label: tag.name }))}
                   value={selectedTagIds}
-                  onChange={onTagsChange}
+                  onChange={values => { setIsDirty(true); onTagsChange(values); }}
                 />
               </div>
             </div>
@@ -569,10 +599,14 @@ export const ConfigurationCanvas: React.FC<ConfigurationCanvasProps> = ({
         )}
 
         {/* Main content area - grows with content */}
-        <div className="flex flex-1 items-stretch">
+        <div className="flex min-w-0 flex-1 flex-col items-stretch xl:flex-row">
           {/* Canvas area - main drop zone */}
-          <div className="flex-1 p-6 min-h-[500px]">
+          <div className="min-w-0 flex-1 p-2 sm:p-5 min-h-[300px]">
+            {showToolbar && !showPalette && !readOnly && (
+              <FieldNavigator sections={enrichedSections} onJump={jumpToField} />
+            )}
             <CanvasArea
+              focusTarget={focusTarget}
               sections={enrichedSections}
               onSectionChange={handleSectionChange}
               onSectionDelete={handleSectionDelete}
@@ -596,7 +630,7 @@ export const ConfigurationCanvas: React.FC<ConfigurationCanvasProps> = ({
 
           {/* Tools palette sidebar - scrollable */}
           {showPalette && !readOnly && (
-            <div className="w-80 border-l border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-800 sticky top-0 self-start max-h-screen overflow-y-auto">
+            <div className="w-full xl:w-80 xl:shrink-0 border-l border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-800 xl:sticky xl:top-0 xl:self-start xl:max-h-screen xl:overflow-y-auto">
               <ToolsPalette config={palette} />
             </div>
           )}

@@ -220,22 +220,28 @@ export async function vetApp(appDirArg: string): Promise<VetResult> {
     return { errors: [`App directory not found: ${appDirArg}`], warnings }
   }
 
-  const fileExists = (rel: string) =>
-    RESOLVE_CANDIDATES.some((suffix) => {
-      const p = path.join(appDir, rel + suffix)
-      return fs.existsSync(p) && fs.statSync(p).isFile()
-    })
+  const resolveFile = (full: string): string | undefined =>
+    RESOLVE_CANDIDATES.map((suffix) => full + suffix)
+      .find((candidate) => fs.existsSync(candidate) && fs.statSync(candidate).isFile())
 
-  const requireFile = (rel: unknown, label: string) => {
+  const requireFile = (rel: unknown, label: string, runtime = false) => {
     if (typeof rel !== 'string' || !rel.trim()) {
       err(`${label} is missing or empty`)
+      return
+    }
+    if (path.isAbsolute(rel)) {
+      err(`${label} must be relative to the app directory: "${rel}"`)
       return
     }
     if (rel.split(/[\\/]/).includes('..')) {
       err(`${label} must not contain '..' path segments: "${rel}"`)
       return
     }
-    if (!fileExists(rel)) err(`${label} points to a missing file: "${rel}"`)
+    const resolved = resolveFile(path.resolve(appDir, rel))
+    if (!resolved) err(`${label} points to a missing file: "${rel}"`)
+    else if (runtime && isNonRuntimePath(path.relative(appDir, resolved))) {
+      err(`security: ${label} is a runtime entry and must not reference dev-only tooling: "${rel}"`)
+    }
   }
 
   // --- Manifest ---------------------------------------------------------
@@ -446,7 +452,7 @@ export async function vetApp(appDirArg: string): Promise<VetResult> {
           warn(`connection.onboarding: unknown provisioning step type "${step?.type}"`)
         }
       }
-      if (onboarding.onboardingHandler) requireFile(onboarding.onboardingHandler, 'connection.onboarding.onboardingHandler')
+      if (onboarding.onboardingHandler) requireFile(onboarding.onboardingHandler, 'connection.onboarding.onboardingHandler', true)
     }
   }
 
@@ -480,10 +486,10 @@ export async function vetApp(appDirArg: string): Promise<VetResult> {
       requireFile(ct?.canvasTemplate, `${label}.canvasTemplate`)
       if (ct?.defaultConfig) requireFile(ct.defaultConfig, `${label}.defaultConfig`)
       for (const h of REQUIRED_HANDLERS) {
-        requireFile(ct?.handlers?.[h], `${label}.handlers.${h}`)
+        requireFile(ct?.handlers?.[h], `${label}.handlers.${h}`, true)
       }
       if (ct?.handlers?.driftDetect) {
-        requireFile(ct.handlers.driftDetect, `${label}.handlers.driftDetect`)
+        requireFile(ct.handlers.driftDetect, `${label}.handlers.driftDetect`, true)
       }
       if (!Array.isArray(ct?.targets?.componentTypes) || ct.targets.componentTypes.length === 0) {
         err(`${label}.targets.componentTypes must be a non-empty array`)
@@ -538,12 +544,12 @@ export async function vetApp(appDirArg: string): Promise<VetResult> {
   }
 
   // Server / client / hooks
-  requireFile(manifest.server?.entry, 'server.entry')
+  requireFile(manifest.server?.entry, 'server.entry', true)
   const prefix = manifest.server?.routes?.prefix
   if (prefix && manifest.id && prefix !== `/api/apps/${manifest.id}`) {
     err(`server.routes.prefix must be "/api/apps/${manifest.id}" (got "${prefix}")`)
   }
-  if (manifest.client?.entry) requireFile(manifest.client.entry, 'client.entry')
+  if (manifest.client?.entry) requireFile(manifest.client.entry, 'client.entry', true)
 
   // --- App UI & navigation contract ---
   const declaredPermissions = new Set(
@@ -596,7 +602,7 @@ export async function vetApp(appDirArg: string): Promise<VetResult> {
     }
   })
   for (const [hook, rel] of Object.entries(manifest.hooks ?? {})) {
-    requireFile(rel, `hooks.${hook}`)
+    requireFile(rel, `hooks.${hook}`, true)
   }
 
   // --- File-tree rules ----------------------------------------------------
@@ -641,7 +647,7 @@ export async function vetApp(appDirArg: string): Promise<VetResult> {
   // App code runs inside the platform server process; modules and constructs
   // that spawn processes, evaluate strings as code, or kill the process are
   // treated the way AppInspect treats them for Splunk Cloud vetting.
-  const IMPORT_RE = /(?:from\s+|require\(\s*|import\(\s*)['"]([^'"]+)['"]/g
+  const IMPORT_RE = /(?:\bfrom\s+|\brequire\s*\(\s*|\bimport\s*(?:\(\s*)?)['"]([^'"]+)['"]/g
   for (const file of codeFiles) {
     const relFile = path.relative(appDir, file)
     // The in-process-safety rules below apply to RUNTIME code only — dev-only
@@ -651,7 +657,8 @@ export async function vetApp(appDirArg: string): Promise<VetResult> {
     for (const match of source.matchAll(IMPORT_RE)) {
       const spec = match[1]
       if (spec.startsWith('.')) {
-        const resolved = path.resolve(path.dirname(file), spec)
+        const target = path.resolve(path.dirname(file), spec)
+        const resolved = resolveFile(target) ?? target
         if (!resolved.startsWith(appDir + path.sep) && resolved !== appDir) {
           err(
             `${relFile} imports "${spec}" which escapes the app directory — ` +
@@ -892,8 +899,8 @@ function validateCanvasItem(item: any, label: string, err: Reporter, warn: Repor
     return null
   }
   for (const bound of ['minItems', 'maxItems']) {
-    if (item[bound] !== undefined && typeof item[bound] !== 'number') {
-      err(`canvas: ${label} "item.${bound}" must be a number`)
+    if (item[bound] !== undefined && (!Number.isInteger(item[bound]) || item[bound] < 0)) {
+      err(`canvas: ${label} "item.${bound}" must be a non-negative integer`)
     }
   }
   if (typeof item.minItems === 'number' && typeof item.maxItems === 'number' && item.minItems > item.maxItems) {

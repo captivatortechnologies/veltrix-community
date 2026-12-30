@@ -1,6 +1,9 @@
-import { useCallback, useEffect, useState } from 'react'
-import { Link, Navigate, useParams } from 'react-router-dom'
-import { ChevronRight, Package } from 'lucide-react'
+import { useEffect, useState } from 'react'
+import { Link, Navigate, useParams, useSearchParams } from 'react-router-dom'
+import { AppDashboard } from './AppDashboard'
+import AppSettingsDialog from './AppSettingsDialog'
+import { usePermissions } from '@/hooks/usePermissions'
+import { ChevronRight, Package, Settings } from 'lucide-react'
 import { Card, CardBody, CardHeader } from '../../components/shared/Card'
 import { EmptyState } from '../../components/shared/EmptyState'
 import { Skeleton } from '../../components/shared/Skeleton'
@@ -27,7 +30,13 @@ import { AppShell, buildAppNavItems } from './AppShell'
  */
 export default function AppDetailPage() {
   const { appId = '' } = useParams<{ appId: string }>()
-  const { enabledApps } = useApps()
+  const [params] = useSearchParams()
+  const manage = params.get('manage') === '1'
+  const dashboard = !manage && params.get('dashboard') === '1'
+  const { hasPermission } = usePermissions()
+  const [settingsOpen, setSettingsOpen] = useState(false)
+  const [attempt, setAttempt] = useState(0)
+  const { enabledApps, loading: appsLoading, error: appsError, refreshApps } = useApps()
   const [app, setApp] = useState<AppDetail | null>(null)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
@@ -36,29 +45,27 @@ export default function AppDetailPage() {
   // AppDetail (settings, license, componentTypes) comes from its own fetch.
   const enabledApp = enabledApps.find((candidate) => candidate.appId === appId)
 
-  const load = useCallback(async () => {
+  useEffect(() => {
+    let active = true
     setLoading(true)
     setError(null)
-    try {
-      setApp(await appService.getAppDetail(appId))
-    } catch (err) {
+    setSettingsOpen(false)
+    appService.getAppDetail(appId).then(data => {
+      if (active) setApp(data)
+    }).catch(err => {
+      if (!active) return
       setError(err instanceof Error ? err.message : 'Failed to load app')
       setApp(null)
-    } finally {
-      setLoading(false)
-    }
-  }, [appId])
-
-  useEffect(() => {
-    void load()
-  }, [load])
+    }).finally(() => { if (active) setLoading(false) })
+    return () => { active = false }
+  }, [appId, attempt])
 
   // Consolidate the app's "Home" (this generic platform view) with its own
   // Overview page: when the enabled app declares its own first page, the bare
   // /apps/:appId route redirects to it so there is a SINGLE landing surface
   // instead of two near-identical overviews. Apps that declare no pages of
   // their own fall through and render this detail view as their home.
-  if (enabledApp) {
+  if (enabledApp && !manage && !dashboard) {
     const landing = buildAppNavItems(enabledApp).find(
       (item) => item.group === 'page' && item.path !== '/pipeline',
     )
@@ -68,16 +75,25 @@ export default function AppDetailPage() {
   }
 
   const body = (() => {
-    if (loading) {
+    if (loading || (!enabledApp && appsLoading)) {
       return (
         <div className="space-y-4 p-4 sm:p-6" aria-busy="true">
-          <Skeleton className="h-10 w-72" />
+          <Skeleton className="h-10 w-full max-w-72" />
           <Skeleton className="h-40 w-full" />
         </div>
       )
     }
 
-    if (error || !app) {
+    if (appsError && !enabledApp) {
+      return (
+        <div role="alert" className="flex flex-wrap items-center gap-4 p-4">
+          <span>Could not check whether this app is enabled.</span>
+          <button type="button" className="min-h-10 underline" onClick={() => void refreshApps()}>Retry</button>
+        </div>
+      )
+    }
+
+    if (error || !app || app.appId !== appId) {
       return (
         <div className="p-4 sm:p-6">
           <EmptyState
@@ -88,23 +104,52 @@ export default function AppDetailPage() {
               `No app "${appId}" is installed for your organization. Install it from the marketplace to continue.`
             }
             action={
-              <Link
-                to="/marketplace"
-                className="text-primary hover:text-primary-hover font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary rounded"
-              >
-                Browse apps
-              </Link>
+              <div className="flex flex-wrap items-center justify-center gap-4">
+                <button type="button" className="rounded-lg border border-border px-4 py-2" onClick={() => setAttempt(n => n + 1)}>Retry</button>
+                <Link to="/marketplace" className="font-medium underline">Browse apps</Link>
+              </div>
             }
           />
         </div>
       )
     }
 
+    if (enabledApp && dashboard) {
+      return <AppDashboard key={appId} app={app} canRead={hasPermission('configuration-canvas', 'read')} />
+    }
+
     return (
-      <div className="space-y-6 p-4 sm:p-6">
-        {app.description ? (
-          <p className="max-w-3xl text-content-secondary">{app.description}</p>
-        ) : null}
+      <div className={`mx-auto max-w-6xl space-y-5 [overflow-wrap:anywhere] ${manage ? '' : 'p-4 sm:p-6'}`}>
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <div className="flex flex-wrap items-center gap-3">
+              <h1 className="text-2xl font-bold text-content-primary">{app.name}</h1>
+              <Badge variant={enabledApp ? 'success' : 'default'}>{enabledApp ? 'Enabled' : 'Not enabled'}</Badge>
+            </div>
+            <p className="mt-1 text-sm text-content-secondary">{app.vendor} · v{app.version} · {app.category}</p>
+          </div>
+          <div className="flex flex-wrap gap-2 text-sm font-medium">
+            {enabledApp && <Link className="inline-flex min-h-10 items-center rounded-lg border border-border bg-surface-raised px-3 hover:bg-surface-hover" to={`/apps/${appId}?dashboard=1`}>Dashboard</Link>}
+            <Link className="inline-flex min-h-10 items-center rounded-lg border border-border bg-surface-raised px-3 hover:bg-surface-hover" to="/apps">Installed apps</Link>
+            {enabledApp && app.settings.length > 0 && hasPermission('apps', 'write') && (
+              <button className="inline-flex min-h-10 items-center gap-2 rounded-lg bg-primary px-4 text-primary-foreground hover:bg-primary-hover"
+                type="button" onClick={() => setSettingsOpen(true)}>
+                <Settings size={16} aria-hidden /> Edit settings
+              </button>
+            )}
+          </div>
+        </div>
+        {app.description && <p className="max-w-3xl text-content-secondary">{app.description}</p>}
+        {!enabledApp && (
+          <div role="status" className="rounded-xl border border-border bg-surface-raised p-4 text-sm">
+            Enable this app in the marketplace to configure it.{' '}
+            <Link to={'/marketplace?q=' + encodeURIComponent(app.name)} className="font-semibold underline">Open the marketplace</Link>
+          </div>
+        )}
+        {settingsOpen && enabledApp && hasPermission('apps', 'write') && (
+          <AppSettingsDialog open appId={appId} appName={app.name}
+            onClose={() => setSettingsOpen(false)} onSaved={() => setSettingsOpen(false)} />
+        )}
 
         <Card>
           <CardHeader>
@@ -116,23 +161,16 @@ export default function AppDetailPage() {
             ) : (
               <ul className="divide-y divide-border">
                 {app.configurationTypes.map((ct) => (
-                  <li key={ct.id}>
-                    <Link
-                      to={`/apps/${appId}/config/${ct.id}`}
-                      className="group flex flex-wrap items-baseline gap-x-3 gap-y-1 rounded px-2 py-2.5 -mx-2 hover:bg-surface-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
-                    >
-                      <span className="font-medium text-content-primary">{ct.name}</span>
-                      <code className="text-xs text-content-tertiary">{ct.id}</code>
-                      {ct.componentTypes.length > 0 ? (
-                        <span className="text-xs text-content-secondary">
-                          targets {ct.componentTypes.join(', ')}
-                        </span>
-                      ) : null}
-                      <span className="ml-auto inline-flex items-center gap-1 text-sm font-medium text-primary opacity-0 transition-opacity group-hover:opacity-100 group-focus-visible:opacity-100">
-                        Configure
-                        <ChevronRight className="h-4 w-4" aria-hidden="true" />
-                      </span>
-                    </Link>
+                  <li key={ct.id} className="flex flex-wrap items-center justify-between gap-3 py-3">
+                    <div className="min-w-0 flex-1 basis-52">
+                      <p className="font-medium text-content-primary">{ct.name}</p>
+                      <p className="mt-1 text-sm text-content-secondary">{ct.description || ct.id}</p>
+                      {ct.componentTypes.length > 0 && <p className="mt-1 text-xs text-content-secondary">Targets · {ct.componentTypes.join(', ')}</p>}
+                    </div>
+                    {enabledApp && <Link to={`/apps/${appId}/config/${ct.id}`} aria-label={`Configure ${ct.name}`}
+                      className="inline-flex min-h-10 items-center gap-1 rounded-lg border border-border px-3 text-sm font-medium hover:bg-surface-hover">
+                      Configure <ChevronRight className="h-4 w-4" aria-hidden />
+                    </Link>}
                   </li>
                 ))}
               </ul>
@@ -147,7 +185,7 @@ export default function AppDetailPage() {
             </CardHeader>
             <CardBody>
               <p className="mb-3 text-sm text-content-secondary">
-                Configured per organization from the Apps page.
+                These settings apply to your organization.
               </p>
               <ul className="divide-y divide-border">
                 {app.settings.map((setting) => (
@@ -169,7 +207,7 @@ export default function AppDetailPage() {
   // configuration types). If the app isn't enabled for this org, there is no
   // shell context to build a navbar from — show the body (its own error/detail)
   // on its own.
-  if (!enabledApp) {
+  if (!enabledApp || manage || dashboard) {
     return <div className="min-h-full">{body}</div>
   }
 

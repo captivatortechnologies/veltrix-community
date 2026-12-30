@@ -1,3 +1,4 @@
+import { useProviderFilters } from '../../../components/ui/ProviderFilters'
 import React, { useCallback, useEffect, useState } from 'react'
 import {
   Loader2,
@@ -72,7 +73,7 @@ const AccountRow: React.FC<AccountRowProps> = ({ account, onEdit, onDelete, onSe
 
   return (
     <div
-      className="flex items-center justify-between py-2 px-3 bg-gray-50 dark:bg-gray-750 rounded-md"
+      className="flex flex-wrap items-center justify-between gap-y-2 py-2 px-3 bg-gray-50 dark:bg-gray-750 rounded-md"
       data-testid={`cloud-account-row-${account.id}`}
     >
       <div className="flex items-center gap-2 min-w-0">
@@ -350,17 +351,22 @@ const CloudAccountsView: React.FC<CloudAccountsViewProps> = ({
     await fetchAccounts()
   }
 
+  const { matches, controls } = useProviderFilters()
   const configuredCount = accounts.length
   const schemaList = getCloudProviderSchemaList()
 
+  const visible = schemaList.filter(schema => matches(
+    [schema.displayName, schema.shortDescription, schema.provider].join(' '),
+    accountsByProvider.get(schema.provider),
+  ))
+
   return (
     <div className="space-y-6">
-      {/* Header */}
-      <div className="flex items-center justify-between">
+      <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h2 className="text-xl font-semibold text-gray-900 dark:text-white">{title}</h2>
-          <p className="text-sm text-gray-500 dark:text-gray-400 mt-1">
-            {description}
+          <h2 className="text-lg font-semibold text-content-primary">{title === 'Cloud Accounts' ? 'Cloud providers' : title}</h2>
+          <p className="text-sm text-content-secondary">
+            {title === 'Cloud Accounts' ? 'Available integrations' : description}
             {configuredCount > 0 && <> &middot; {configuredCount} account{configuredCount !== 1 ? 's' : ''} configured</>}
           </p>
         </div>
@@ -384,21 +390,22 @@ const CloudAccountsView: React.FC<CloudAccountsViewProps> = ({
       </div>
 
       {/* Error */}
+      {!loading && !error && controls(visible.length)}
       {error && (
-        <div className="flex items-center gap-2 p-3 bg-red-50 dark:bg-red-900/20 border border-red-200 dark:border-red-800 rounded-lg text-red-700 dark:text-red-300 text-sm">
+        <div role="alert" className="flex items-center gap-2 p-3 bg-red-50 dark:bg-red-900/20 border border-red-200 dark:border-red-800 rounded-lg text-red-700 dark:text-red-300 text-sm">
           <AlertCircle className="w-4 h-4 flex-shrink-0" />
           {error}
         </div>
       )}
 
       {/* Loading */}
-      {loading ? (
+      {error ? null : loading ? (
         <div className="flex items-center justify-center h-32">
           <Loader2 className="w-6 h-6 text-purple-500 animate-spin" />
         </div>
       ) : (
-        <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-          {schemaList.map((schema) => (
+        <div className="grid grid-cols-1 xl:grid-cols-2 gap-4">
+          {visible.map((schema) => (
             <ProviderCard
               key={schema.provider}
               schema={schema}

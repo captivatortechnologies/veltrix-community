@@ -61,6 +61,19 @@ describe('LoginPage — TOTP 2FA step', () => {
     Object.defineProperty(window, 'location', { configurable: true, value: originalLocation });
   });
 
+  it('clears the password and hides it again when changing accounts', async () => {
+    const user = userEvent.setup();
+    renderPage();
+    await reachPasswordStep(user);
+    await user.type(screen.getByLabelText('Password'), 'temporary');
+    await user.click(screen.getByRole('button', { name: 'Show password' }));
+    await user.click(screen.getByRole('button', { name: 'Change' }));
+    await user.clear(screen.getByLabelText('Email address'));
+    await reachPasswordStep(user);
+    expect(screen.getByLabelText('Password')).toHaveValue('');
+    expect(screen.getByLabelText('Password')).toHaveAttribute('type', 'password');
+  });
+
   it('shows the code-entry step (and stores NO session) when login returns requires2fa', async () => {
     const user = userEvent.setup();
     vi.mocked(login).mockResolvedValue({

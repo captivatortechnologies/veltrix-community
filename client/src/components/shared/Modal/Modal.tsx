@@ -98,7 +98,10 @@ export const Modal: React.FC<ModalProps> = ({
     dialogRef.current?.focus();
 
     const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape' && !disableEscapeClose) {
+      // A dialog portaled above this modal handles its own Escape.
+      const dialog = event.target instanceof Element ? event.target.closest('[role="dialog"]') : null;
+      if (dialog && dialog !== dialogRef.current) return;
+      if (event.key === 'Escape' && !disableEscapeClose && !event.defaultPrevented) {
         event.preventDefault();
         onClose();
       }

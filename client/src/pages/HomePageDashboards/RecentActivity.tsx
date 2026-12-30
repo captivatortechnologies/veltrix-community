@@ -34,6 +34,7 @@ const ACTION_ICONS: Record<ConfigActionType, LucideIcon> = {
   REJECTED: XCircle,
   DEPLOYED: Rocket,
   REVERTED: RotateCcw,
+  RESTORED: RotateCcw,
 }
 
 const RECENT_ACTIVITY_LIMIT = 6
@@ -54,6 +55,7 @@ const RecentActivity: React.FC = () => {
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
 
+  const [attempt, setAttempt] = useState(0)
   useEffect(() => {
     let cancelled = false
     setLoading(true)
@@ -73,14 +75,14 @@ const RecentActivity: React.FC = () => {
     return () => {
       cancelled = true
     }
-  }, [])
+  }, [attempt])
 
   return (
     <div>
       <div className="flex items-center justify-between mb-4">
         <h2 className="text-xl font-semibold text-content-primary">Recent Activity</h2>
       </div>
-      <div className="bg-surface-raised rounded-lg shadow-md overflow-hidden">
+      <div className="bg-surface-raised rounded-xl border border-border shadow-sm overflow-hidden">
         {loading ? (
           <div className="p-4 space-y-4" role="status" aria-label="Loading recent activity">
             {[1, 2, 3].map((i) => (
@@ -96,7 +98,8 @@ const RecentActivity: React.FC = () => {
         ) : error ? (
           <div className="p-4 flex items-start gap-2 text-danger text-sm">
             <AlertCircle size={16} className="mt-0.5 flex-shrink-0" aria-hidden="true" />
-            <span>{error}</span>
+            <span className="min-w-0 flex-1 [overflow-wrap:anywhere]">{error}</span>
+            <button className="font-medium underline" onClick={() => setAttempt(value => value + 1)}>Retry</button>
           </div>
         ) : entries.length === 0 ? (
           <EmptyState
@@ -107,12 +110,13 @@ const RecentActivity: React.FC = () => {
         ) : (
           <ul className="divide-y divide-border">
             {entries.map((entry) => {
-              const Icon = ACTION_ICONS[entry.action] ?? Pencil
+              const failed = entry.action === 'DEPLOYED' && entry.deployState === 'failed'
+              const Icon = ACTION_ICONS[failed ? 'REJECTED' : entry.action] ?? Pencil
               return (
                 <li key={entry.id} className="p-4 hover:bg-surface-hover transition-colors">
                   <div className="flex items-start gap-3">
                     <div
-                      className={`mt-0.5 flex-shrink-0 rounded-full p-1.5 ${getActionColorClasses(entry.action)}`}
+                      className={`mt-0.5 flex-shrink-0 rounded-full p-1.5 ${getActionColorClasses(failed ? 'REJECTED' : entry.action)}`}
                     >
                       <Icon size={14} aria-hidden="true" />
                     </div>
@@ -121,7 +125,7 @@ const RecentActivity: React.FC = () => {
                         {generateCommitMessage(entry)}
                       </p>
                       <p className="text-xs text-content-tertiary mt-0.5">
-                        {getActionLabel(entry.action)} by {getUserDisplayName(entry.user)} &middot;{' '}
+                        {failed ? 'Deployment failed' : getActionLabel(entry.action)} by {getUserDisplayName(entry.user)} &middot;{' '}
                         <time dateTime={entry.timestamp} title={formatTimestamp(entry.timestamp)}>
                           {formatRelativeTime(entry.timestamp)}
                         </time>

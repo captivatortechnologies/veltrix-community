@@ -1,3 +1,5 @@
+import { useIsBelowMd } from '../../hooks/useMediaQuery'
+import { DirectorySearch } from '../../components/ui/DirectorySearch'
 import React, { useMemo, useState } from 'react'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { Server, Trash2, Ban, Plus } from 'lucide-react'
@@ -75,6 +77,15 @@ const RemoteAccessPage: React.FC = () => {
     onError: (e: Error) => toast.error(e.message),
   })
 
+  const compact = useIsBelowMd()
+  const [query, setQuery] = useState('')
+  const [offlineOnly, setOfflineOnly] = useState(false)
+  const devices = devicesQuery.data ?? []
+  const term = query.trim().toLowerCase()
+  const visible = devices.filter(device => (!offlineOnly || !device.online) &&
+    [device.name, device.hostname, device.os, ...device.addresses].join(' ').toLowerCase().includes(term))
+  const offline = devices.filter(device => !device.online).length
+
   const deviceColumns: DataTableColumn<ZtnaDevice>[] = useMemo(
     () => [
       {
@@ -138,7 +149,7 @@ const RemoteAccessPage: React.FC = () => {
   }
 
   return (
-    <div className="container mx-auto px-4 py-8">
+    <div className="mx-auto max-w-6xl [overflow-wrap:anywhere]">
       <div className="mb-6">
         <h1 className="text-2xl font-bold text-content-primary">Remote Access</h1>
         <p className="mt-2 text-sm text-content-secondary">
@@ -147,6 +158,12 @@ const RemoteAccessPage: React.FC = () => {
         </p>
       </div>
 
+      {statusQuery.isError && (
+        <div role="alert" className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border bg-surface-raised p-4">
+          Could not check remote access.
+          <button className="min-h-10 px-3 underline" onClick={() => void statusQuery.refetch()}>Retry</button>
+        </div>
+      )}
       {statusQuery.isLoading && <p className="text-content-secondary">Loading…</p>}
 
       {statusQuery.data && !configured && (
@@ -197,22 +214,59 @@ const RemoteAccessPage: React.FC = () => {
               <h2 className="font-semibold text-content-primary">Your servers</h2>
             </CardHeader>
             <CardBody>
-              <DataTable<ZtnaDevice>
-                columns={deviceColumns}
-                data={devicesQuery.data ?? []}
-                rowKey={(d) => d.id}
-                isLoading={devicesQuery.isLoading}
-                emptyState={{
-                  icon: <Server className="h-6 w-6" />,
-                  title: 'No servers linked yet',
-                  description: 'Use “Link a server” above to connect your first server.',
-                }}
-                rowActions={(d) => (
-                  <Button size="sm" variant="ghost" leftIcon={<Trash2 className="h-4 w-4" />} onClick={() => askThenRemove(d)}>
-                    Remove
-                  </Button>
+              {devicesQuery.isError ? (
+                <div role="alert">Could not load servers. <button className="min-h-10 underline" onClick={() => void devicesQuery.refetch()}>Retry</button></div>
+              ) : <>
+                {devices.length > 0 && <div className="mb-4 flex flex-wrap items-center gap-3">
+                  <div className="min-w-0 flex-1 basis-72">
+                    <DirectorySearch label="Search servers" placeholder="Search server, address or OS" value={query}
+                      onChange={setQuery} result={visible.length + ' of ' + devices.length + ' servers'} />
+                  </div>
+                  <button type="button" aria-pressed={offlineOnly} onClick={() => setOfflineOnly(value => !value)}
+                    className="min-h-10 rounded-lg border border-border px-3 text-sm font-medium hover:bg-surface-hover aria-pressed:border-primary aria-pressed:bg-primary-subtle aria-pressed:text-primary-subtle-foreground">
+                    Offline ({offline})
+                  </button>
+                </div>}
+                {devices.length > 0 && !visible.length ? (
+                  <p className="text-sm">No matching servers. <button className="min-h-10 underline" onClick={() => { setOfflineOnly(false); setQuery('') }}>Clear filters</button></p>
+                ) : compact && !visible.length ? (
+                  <p role="status" className="text-sm text-content-secondary">{devicesQuery.isLoading ? 'Loading servers…' : 'No servers linked yet. Link a server above to get started.'}</p>
+                ) : compact ? (
+                  <ul className="divide-y divide-border">
+                    {visible.map(device => (
+                      <li key={device.id} className="space-y-2 py-3 text-sm">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <strong>{device.hostname || device.name}</strong>
+                          <Badge variant={device.online ? 'success' : 'secondary'} dot>{device.online ? 'Online' : 'Offline'}</Badge>
+                        </div>
+                        <p>{[device.os, ...device.addresses].filter(Boolean).join(' · ')}</p>
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <span className="text-xs text-content-secondary">Last seen {fmt(device.lastSeen)}</span>
+                          <button type="button" className="min-h-10 text-danger" aria-label={'Remove ' + (device.hostname || device.name)}
+                            onClick={() => askThenRemove(device)}>Remove</button>
+                        </div>
+                      </li>
+                    ))}
+                  </ul>
+                ) : (
+                  <DataTable<ZtnaDevice>
+                    columns={deviceColumns}
+                    data={visible}
+                    rowKey={(d) => d.id}
+                    isLoading={devicesQuery.isLoading}
+                    emptyState={{
+                      icon: <Server className="h-6 w-6" />,
+                      title: 'No servers linked yet',
+                      description: 'Use “Link a server” above to connect your first server.',
+                    }}
+                    rowActions={(d) => (
+                      <Button size="sm" variant="ghost" leftIcon={<Trash2 className="h-4 w-4" />} aria-label={`Remove ${d.hostname || d.name}`} onClick={() => askThenRemove(d)}>
+                        Remove
+                      </Button>
+                    )}
+                  />
                 )}
-              />
+              </>}
             </CardBody>
           </Card>
 
@@ -221,20 +275,42 @@ const RemoteAccessPage: React.FC = () => {
               <h2 className="font-semibold text-content-primary">Enrollments</h2>
             </CardHeader>
             <CardBody>
-              <DataTable<ZtnaEnrollment>
-                columns={enrollmentColumns}
-                data={enrollmentsQuery.data ?? []}
-                rowKey={(e) => e.id}
-                isLoading={enrollmentsQuery.isLoading}
-                emptyState={{ title: 'No enrollments', description: 'Install commands you generate are listed here.' }}
-                rowActions={(e) =>
-                  e.status === 'PENDING' || e.status === 'ACTIVE' ? (
-                    <Button size="sm" variant="ghost" leftIcon={<Ban className="h-4 w-4" />} onClick={() => askThenRevoke(e)}>
-                      Revoke
-                    </Button>
-                  ) : null
-                }
-              />
+              {enrollmentsQuery.isError ? (
+                <div role="alert">Could not load enrollments. <button className="min-h-10 underline" onClick={() => void enrollmentsQuery.refetch()}>Retry</button></div>
+              ) : compact && !enrollmentsQuery.data?.length ? (
+                <p role="status" className="text-sm text-content-secondary">{enrollmentsQuery.isLoading ? 'Loading enrollments…' : 'No enrollments. Install commands you generate will appear here.'}</p>
+              ) : compact ? (
+                <ul className="divide-y divide-border">
+                  {enrollmentsQuery.data?.map(enrollment => (
+                    <li key={enrollment.id} className="space-y-2 py-3 text-sm">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <strong>{enrollment.label || 'Enrollment'}</strong><span>{enrollment.status}</span>
+                      </div>
+                      <p className="text-content-secondary">Created {fmt(enrollment.createdAt)}</p>
+                      <p className="text-content-secondary">Expires {fmt(enrollment.expiresAt)}</p>
+                      {(enrollment.status === 'PENDING' || enrollment.status === 'ACTIVE') && (
+                        <button type="button" className="min-h-10 text-danger" aria-label={'Revoke ' + (enrollment.label || 'enrollment')}
+                          onClick={() => askThenRevoke(enrollment)}>Revoke</button>
+                      )}
+                    </li>
+                  ))}
+                </ul>
+              ) : (
+                <DataTable<ZtnaEnrollment>
+                  columns={enrollmentColumns}
+                  data={enrollmentsQuery.data ?? []}
+                  rowKey={(e) => e.id}
+                  isLoading={enrollmentsQuery.isLoading}
+                  emptyState={{ title: 'No enrollments', description: 'Install commands you generate are listed here.' }}
+                  rowActions={(e) =>
+                    e.status === 'PENDING' || e.status === 'ACTIVE' ? (
+                      <Button size="sm" variant="ghost" leftIcon={<Ban className="h-4 w-4" />} aria-label={'Revoke ' + (e.label || 'enrollment')} onClick={() => askThenRevoke(e)}>
+                        Revoke
+                      </Button>
+                    ) : null
+                  }
+                />
+              )}
             </CardBody>
           </Card>
         </>

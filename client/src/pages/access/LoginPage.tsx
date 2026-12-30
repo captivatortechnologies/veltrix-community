@@ -1,3 +1,5 @@
+import { useFeatureFlags } from '../../contexts/FeatureFlagContext';
+import { AuthLayout } from './AuthLayout';
 import React, { useState, useEffect } from 'react';
 import { Link, useLocation } from 'react-router-dom';
 import { Eye, EyeOff, LogIn, AlertTriangle, ArrowRight } from 'lucide-react';
@@ -24,6 +26,9 @@ enum LoginStep {
 
 const LoginPage: React.FC = () => {
   const brand = useBrand();
+  const { isEnabled, loading } = useFeatureFlags();
+  const checkCognito = !loading && isEnabled('oauth.cognito');
+  const checkOidc = !loading && isEnabled('oauth.oidc');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
@@ -50,6 +55,7 @@ const LoginPage: React.FC = () => {
 
   // Fetch Cognito configuration
   useEffect(() => {
+    if (!checkCognito) return;
     const fetchCognitoConfig = async () => {
       try {
         const config = await getCognitoConfig();
@@ -64,7 +70,7 @@ const LoginPage: React.FC = () => {
     };
     
     fetchCognitoConfig();
-  }, []);
+  }, [checkCognito]);
 
   // Fetch generic OIDC configuration — drives whether the persistent
   // "Continue with SSO" button renders on the EMAIL step. Re-checked
@@ -74,6 +80,7 @@ const LoginPage: React.FC = () => {
   // would otherwise never appear for a tenant that scoped OIDC to just
   // their own organization — see oidcService.getConfig's doc comment.
   useEffect(() => {
+    if (!checkOidc) return;
     let cancelled = false;
 
     const timer = setTimeout(async () => {
@@ -89,7 +96,7 @@ const LoginPage: React.FC = () => {
       cancelled = true;
       clearTimeout(timer);
     };
-  }, [email]);
+  }, [email, checkOidc]);
 
   useEffect(() => {
     // Check if the URL has an expired parameter
@@ -225,12 +232,20 @@ const LoginPage: React.FC = () => {
   };
   
   // Render the appropriate step
+  const changeAccount = () => {
+    setError(null);
+    setPassword('');
+    setShowPassword(false);
+    setTwoFactorCode('');
+    setCurrentStep(LoginStep.EMAIL);
+  };
+
   const renderCurrentStep = () => {
     switch (currentStep) {
       case LoginStep.EMAIL:
         return (
           <>
-          <form className="mt-8 space-y-6" onSubmit={handleEmailSubmit}>
+          <form className="mt-6 space-y-5" onSubmit={handleEmailSubmit}>
             <div>
               <label htmlFor="email" className="block text-sm font-medium text-gray-700 dark:text-gray-300">
                 Email address
@@ -304,15 +319,13 @@ const LoginPage: React.FC = () => {
 
       case LoginStep.PASSWORD:
         return (
-          <form className="mt-8 space-y-6" onSubmit={handlePasswordSubmit}>
+          <form className="mt-6 space-y-5" onSubmit={handlePasswordSubmit}>
             <div>
               <div className="flex justify-between items-center">
-                <label htmlFor="email" className="block text-sm font-medium text-gray-700 dark:text-gray-300">
-                  Email address
-                </label>
+                <span className="block text-sm font-medium text-gray-700 dark:text-gray-300">Email address</span>
                 <button
                   type="button"
-                  onClick={() => setCurrentStep(LoginStep.EMAIL)}
+                  onClick={changeAccount}
                   className="text-sm text-amber-700 hover:text-amber-600 dark:text-amber-400"
                 >
                   Change
@@ -330,26 +343,28 @@ const LoginPage: React.FC = () => {
               <div className="mt-1 relative">
                 <input
                   id="password"
+                autoFocus
                   name="password"
                   type={showPassword ? 'text' : 'password'}
                   autoComplete="current-password"
                   required
                   value={password}
                   onChange={(e) => setPassword(e.target.value)}
-                  className="block w-full px-3 py-2 border border-gray-300 dark:border-gray-600 rounded-md shadow-sm placeholder-gray-400 dark:placeholder-gray-500 bg-white dark:bg-gray-700 text-gray-900 dark:text-white focus:outline-none focus:ring-amber-500 focus:border-amber-500"
+                  className="pr-12 block w-full px-3 py-2 border border-gray-300 dark:border-gray-600 rounded-md shadow-sm placeholder-gray-400 dark:placeholder-gray-500 bg-white dark:bg-gray-700 text-gray-900 dark:text-white focus:outline-none focus:ring-amber-500 focus:border-amber-500"
                   placeholder="••••••••"
                 />
                 <button
                   type="button"
                   className="absolute inset-y-0 right-0 pr-3 flex items-center text-gray-400 hover:text-gray-500"
-                  onClick={() => setShowPassword(!showPassword)}
+                  aria-label={showPassword ? 'Hide password' : 'Show password'}
+                onClick={() => setShowPassword(!showPassword)}
                 >
                   {showPassword ? <EyeOff size={20} /> : <Eye size={20} />}
                 </button>
               </div>
             </div>
             
-            <div className="flex items-center justify-between">
+            <div className="flex flex-wrap items-center justify-between gap-3">
               <div className="flex items-center">
                 <input
                   id="remember-me"
@@ -388,7 +403,7 @@ const LoginPage: React.FC = () => {
         
       case LoginStep.TWO_FACTOR:
         return (
-          <form className="mt-8 space-y-6" onSubmit={handleTwoFactorSubmit}>
+          <form className="mt-6 space-y-5" onSubmit={handleTwoFactorSubmit}>
             <div>
               <p className="text-sm text-gray-700 dark:text-gray-300">
                 Two-factor authentication is enabled for <strong>{email}</strong>. Enter the
@@ -445,7 +460,7 @@ const LoginPage: React.FC = () => {
 
       case LoginStep.COGNITO_REDIRECT:
         return (
-          <div className="mt-8 space-y-6">
+          <div className="mt-6 space-y-5">
           <div className="text-center">
             <p className="text-gray-700 dark:text-gray-300 mb-4">
               Your account uses AWS Cognito for authentication.
@@ -453,7 +468,7 @@ const LoginPage: React.FC = () => {
             <CognitoLoginButton className="w-full" email={email} rememberMe={rememberMe} />
             <button
               type="button"
-              onClick={() => setCurrentStep(LoginStep.EMAIL)}
+              onClick={changeAccount}
               className="mt-4 text-sm text-amber-700 hover:text-amber-600 dark:text-amber-400"
             >
               ← Back to email
@@ -464,7 +479,7 @@ const LoginPage: React.FC = () => {
 
       case LoginStep.GOOGLE_REDIRECT:
         return (
-          <div className="mt-8 space-y-6">
+          <div className="mt-6 space-y-5">
           <div className="text-center">
             <p className="text-gray-700 dark:text-gray-300 mb-4">
               Your account uses Google for authentication.
@@ -477,7 +492,7 @@ const LoginPage: React.FC = () => {
             />
             <button
               type="button"
-              onClick={() => setCurrentStep(LoginStep.EMAIL)}
+              onClick={changeAccount}
               className="mt-4 text-sm text-amber-700 hover:text-amber-600 dark:text-amber-400"
             >
               ← Back to email
@@ -488,7 +503,7 @@ const LoginPage: React.FC = () => {
 
       case LoginStep.MICROSOFT_REDIRECT:
         return (
-          <div className="mt-8 space-y-6">
+          <div className="mt-6 space-y-5">
           <div className="text-center">
             <p className="text-gray-700 dark:text-gray-300 mb-4">
               Your account uses Microsoft for authentication.
@@ -501,7 +516,7 @@ const LoginPage: React.FC = () => {
             />
             <button
               type="button"
-              onClick={() => setCurrentStep(LoginStep.EMAIL)}
+              onClick={changeAccount}
               className="mt-4 text-sm text-amber-700 hover:text-amber-600 dark:text-amber-400"
             >
               ← Back to email
@@ -512,7 +527,7 @@ const LoginPage: React.FC = () => {
 
       case LoginStep.OIDC_REDIRECT:
         return (
-          <div className="mt-8 space-y-6">
+          <div className="mt-6 space-y-5">
           <div className="text-center">
             <p className="text-gray-700 dark:text-gray-300 mb-4">
               Your account uses single sign-on for authentication.
@@ -525,7 +540,7 @@ const LoginPage: React.FC = () => {
             />
             <button
               type="button"
-              onClick={() => setCurrentStep(LoginStep.EMAIL)}
+              onClick={changeAccount}
               className="mt-4 text-sm text-amber-700 hover:text-amber-600 dark:text-amber-400"
             >
               ← Back to email
@@ -540,36 +555,40 @@ const LoginPage: React.FC = () => {
   };
   
   return (
-    <div className="min-h-screen flex items-center justify-center bg-gray-100 dark:bg-gray-900 px-4">
-      <div className="max-w-md w-full space-y-8 bg-white dark:bg-gray-800 p-8 rounded-lg shadow-md">
-        <div className="text-center">
-          <BrandLogo className="mb-1" />
-          {brand.vendor && (
-            <p className="text-xs text-gray-500 dark:text-gray-400 mb-4">{brand.vendor}</p>
-          )}
-          <h1 className="text-3xl font-bold text-gray-900 dark:text-white">Sign in</h1>
-          <p className="mt-2 text-sm text-gray-600 dark:text-gray-400">
-            Access your {brand.name} account
-          </p>
-        </div>
-
-        {sessionExpired && (
-          <div className="bg-amber-100 dark:bg-amber-900/30 border-l-4 border-amber-500 text-amber-700 dark:text-amber-300 p-4 rounded flex items-start" role="alert">
-            <AlertTriangle className="h-5 w-5 mr-2 mt-0.5 flex-shrink-0" />
-            <p>Your session has expired. Please sign in again to continue.</p>
-          </div>
+    <AuthLayout>
+      <div className="text-center">
+        <BrandLogo className="mb-2 max-w-full" />
+        {brand.vendor && (
+          <p className="text-xs text-gray-500 dark:text-gray-400 mb-4">{brand.vendor}</p>
         )}
-
-        {error && (
-          <div className="bg-red-100 dark:bg-red-900/30 border-l-4 border-red-500 text-red-700 dark:text-red-300 p-4 rounded" role="alert">
-            <div className="font-medium mb-1">Authentication Error</div>
-            <p className="text-sm">{error}</p>
-          </div>
-        )}
-        
-        {renderCurrentStep()}
+        <h1 className="text-2xl sm:text-3xl font-bold text-gray-900 dark:text-white">Sign in</h1>
+        <p className="mt-2 text-sm text-gray-600 dark:text-gray-400">
+          {currentStep === LoginStep.EMAIL
+              ? 'Enter your email to find your sign-in method.'
+              : currentStep === LoginStep.PASSWORD
+                ? 'Enter the password for this account.'
+                : currentStep === LoginStep.TWO_FACTOR
+                  ? 'Verify your identity to continue.'
+                  : 'Continue with your organization’s sign-in provider.'}
+        </p>
       </div>
-    </div>
+
+      {sessionExpired && (
+        <div className="bg-amber-100 dark:bg-amber-900/30 border-l-4 border-amber-500 text-amber-700 dark:text-amber-300 p-4 rounded flex items-start" role="alert">
+          <AlertTriangle className="h-5 w-5 mr-2 mt-0.5 flex-shrink-0" />
+          <p>Your session has expired. Please sign in again to continue.</p>
+        </div>
+      )}
+
+      {error && (
+        <div className="bg-red-100 dark:bg-red-900/30 border-l-4 border-red-500 text-red-700 dark:text-red-300 p-4 rounded" role="alert">
+          <div className="font-medium mb-1">Authentication Error</div>
+          <p className="text-sm">{error}</p>
+        </div>
+      )}
+
+      {renderCurrentStep()}
+    </AuthLayout>
   );
 };
 

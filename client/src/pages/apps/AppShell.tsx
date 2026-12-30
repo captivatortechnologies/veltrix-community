@@ -13,9 +13,11 @@
 // ZERO app-specific knowledge — everything is driven by the EnabledApp record.
 // ========================================================================
 
+import { AppFinder } from './AppFinder'
 import React from 'react'
+import { useIsBelowMd } from '../../hooks/useMediaQuery'
 import { Link } from 'react-router-dom'
-import { ChevronDown, ChevronRight, ExternalLink, PanelLeftClose, PanelLeftOpen } from 'lucide-react'
+import { Menu, ChevronDown, ChevronRight, ExternalLink, PanelLeftClose, PanelLeftOpen } from 'lucide-react'
 import type { EnabledApp, EnabledAppBranding } from '../../services/appService'
 import type { AppPageDeclaration } from '../../../../shared/types/app'
 import { Badge } from '../../components/shared/Badge'
@@ -364,10 +366,11 @@ const tabClass = (active: boolean) =>
   }`
 
 const AppNavbar: React.FC<{
+  finder: React.ReactNode
   app: EnabledApp
   navItems: AppNavItem[]
   activePath: string | null
-}> = ({ app, navItems, activePath }) => {
+}> = ({ app, navItems, activePath, finder }) => {
   const { tabs, groups } = groupNavForTabs(navItems)
   const activeGroup = groups.find((group) =>
     group.items.some((item) => isNavItemActive(item, activePath)),
@@ -377,7 +380,7 @@ const AppNavbar: React.FC<{
     <>
       <nav
         aria-label={`${app.name} navigation`}
-        className="flex items-stretch gap-6 border-b bg-white px-4 sm:px-6 dark:bg-gray-800"
+        className="flex flex-wrap items-stretch gap-x-4 border-b bg-white px-4 sm:px-6 dark:bg-gray-800"
         style={{ borderBottomColor: 'var(--veltrix-app-primary)' }}
       >
         <div className="flex items-center gap-2.5 py-2.5">
@@ -385,7 +388,7 @@ const AppNavbar: React.FC<{
           <span className="text-sm font-semibold text-gray-900 dark:text-gray-100">{app.name}</span>
         </div>
         {tabs.length > 0 && (
-          <div className="-mb-px flex items-stretch gap-2">
+          <div className="order-last -mb-px flex w-full flex-wrap items-stretch gap-1 lg:order-none lg:w-auto lg:gap-2 [&_a]:min-h-10">
             {tabs.map((entry) => {
               if (isGroup(entry)) {
                 const active = entry === activeGroup
@@ -422,6 +425,7 @@ const AppNavbar: React.FC<{
           </div>
         )}
         <AppMeta app={app} />
+    {finder}
       </nav>
     </>
   )
@@ -680,10 +684,11 @@ export function useSidebarCollapsed(): [boolean, () => void] {
  * same as the tab strip's, so branding shows consistently across both layouts.
  */
 const AppHeaderBar: React.FC<{
+  finder: React.ReactNode
   app: EnabledApp
   collapsed: boolean
   onToggle: () => void
-}> = ({ app, collapsed, onToggle }) => (
+}> = ({ app, collapsed, onToggle, finder }) => (
   <header
     data-testid="app-header-bar"
     className="flex items-center gap-2.5 border-b border-gray-200 bg-white px-3 py-2.5 sm:px-4 dark:border-gray-700 dark:bg-gray-800"
@@ -708,6 +713,7 @@ const AppHeaderBar: React.FC<{
       {app.name}
     </span>
     <AppMeta app={app} />
+    {finder}
   </header>
 )
 
@@ -1007,6 +1013,8 @@ export interface AppShellProps {
  * `navLayout`), and hosts the surface body alongside it.
  */
 export const AppShell: React.FC<AppShellProps> = ({ app, navItems, activePath, children }) => {
+  const compact = useIsBelowMd()
+  const finder = <AppFinder key={app.appId} appId={app.appId} name={app.name} items={navItems} active={activePath} />
   const useSidebar = app.navLayout === 'sidebar'
   // Collapse state is hoisted here (not inside AppSidebar) so toggling only
   // re-renders the shell — `children` keep the same identity and are never
@@ -1059,6 +1067,35 @@ export const AppShell: React.FC<AppShellProps> = ({ app, navItems, activePath, c
     })),
     { key: 'settings', items: settingsItems },
   ]
+  // Keep long app menus within the available workspace, including when the
+  // header wraps. Only the menu scrolls when a short page has many links.
+  const sidebarRow = React.useRef<HTMLDivElement>(null)
+  React.useLayoutEffect(() => {
+    const row = sidebarRow.current
+    const menu = row?.querySelector<HTMLElement>(':scope > nav')
+    const main = row?.closest('main')
+    if (!row || !menu || !main || typeof ResizeObserver === 'undefined') return
+    const fit = () => {
+      const inset = row.getBoundingClientRect().top - main.getBoundingClientRect().top + main.scrollTop
+      const height = Math.floor(main.clientHeight - inset - (parseFloat(getComputedStyle(main).paddingBottom) || 0))
+      if (height <= 0) return
+      menu.style.height = Math.max(180, height) + 'px'
+      const active = menu.querySelector<HTMLElement>('[aria-current="page"]')
+      if (!active) return
+      const item = active.getBoundingClientRect()
+      const bounds = menu.getBoundingClientRect()
+      if (item.top < bounds.top) menu.scrollTop += item.top - bounds.top - 8
+      else if (item.bottom > bounds.bottom) menu.scrollTop += item.bottom - bounds.bottom + 8
+    }
+    fit()
+    const observer = new ResizeObserver(fit)
+    observer.observe(main)
+    if (row.previousElementSibling) observer.observe(row.previousElementSibling)
+    return () => {
+      observer.disconnect()
+      menu.style.removeProperty('height')
+    }
+  }, [activePath, useSidebar, collapsed, compact])
   return (
     <div
       data-testid="app-page-container"
@@ -1070,11 +1107,32 @@ export const AppShell: React.FC<AppShellProps> = ({ app, navItems, activePath, c
     >
       <ToastProvider>
         <ConfirmationDialogProvider>
+          {compact && (
+            <div className="relative">
+            <details key={activePath} className="group border-b border-border bg-surface-raised">
+              <summary className="flex pr-14 min-h-12 cursor-pointer list-none items-center gap-2 px-3 text-sm font-medium">
+                <Menu size={17} aria-hidden /> Menu
+                <span className="truncate font-semibold">{app.name}</span>
+                <ChevronDown size={16} aria-hidden className="ml-auto shrink-0 group-open:rotate-180" />
+              </summary>
+              <nav aria-label={`${app.name} navigation`} className="max-h-[50vh] overflow-y-auto border-t border-border p-2">
+                {navItems.map(item => (
+                  <Link key={navItemKey(item)} to={navItemHref(app, item)}
+                    aria-current={isNavItemActive(item, activePath) ? 'page' : undefined}
+                    className="flex min-h-11 items-center rounded-md px-3 text-sm hover:bg-surface-hover aria-[current=page]:bg-surface-hover aria-[current=page]:font-semibold [overflow-wrap:anywhere]">
+                    {item.label}
+                  </Link>
+                ))}
+              </nav>
+            </details>
+            <div className="absolute right-2 top-1">{finder}</div>
+            </div>
+          )}
           {useSidebar ? (
-            <div className="flex min-h-full flex-1 flex-col">
-              <AppHeaderBar app={app} collapsed={collapsed} onToggle={toggleCollapsed} />
-              <div className="flex min-h-full flex-1 flex-row">
-                {collapsed ? (
+            <div className="flex flex-1 flex-col">
+              {!compact && <AppHeaderBar finder={finder} app={app} collapsed={collapsed} onToggle={toggleCollapsed} />}
+              <div ref={sidebarRow} className="flex flex-1 flex-row [&>nav]:sticky [&>nav]:top-0">
+                {compact ? null : collapsed ? (
                   // Collapsed: a thin icon rail (the toggle stays up in the header
                   // bar). Groups keep the Pages / Configurations / Settings split
                   // via dividers now that the section labels are dropped.
@@ -1088,14 +1146,14 @@ export const AppShell: React.FC<AppShellProps> = ({ app, navItems, activePath, c
                 ) : (
                   <AppSidebar app={app} navItems={navItems} activePath={activePath} />
                 )}
-                <div className="min-h-full flex-1">{children}</div>
+                <div className="min-w-0 flex-1">{children}</div>
               </div>
             </div>
           ) : (
             <>
-              <AppNavbar app={app} navItems={navItems} activePath={activePath} />
+              {!compact && <AppNavbar finder={finder} app={app} navItems={navItems} activePath={activePath} />}
               <div className="flex min-h-full flex-1 flex-row">
-                {tabsActiveGroup && (
+                {!compact && tabsActiveGroup && (
                   <TabsSubNavSidebar
                     app={app}
                     group={tabsActiveGroup}
@@ -1105,7 +1163,7 @@ export const AppShell: React.FC<AppShellProps> = ({ app, navItems, activePath, c
                     onExpandGroup={expandConfigGroup}
                   />
                 )}
-                <div className="min-h-full flex-1">{children}</div>
+                <div className="min-h-full min-w-0 flex-1">{children}</div>
               </div>
             </>
           )}

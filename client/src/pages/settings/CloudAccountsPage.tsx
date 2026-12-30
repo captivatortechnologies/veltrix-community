@@ -13,14 +13,11 @@ import { tenantCloudAccountApi } from '../../services/cloudAccountApi'
  */
 const CloudAccountsPage: React.FC = () => {
   return (
-    <div className="container mx-auto px-4 py-8">
-      <div className="mb-6">
-        <h1 className="text-2xl font-bold text-gray-900 dark:text-gray-100">Cloud Accounts</h1>
-        <p className="text-gray-600 dark:text-gray-400 mt-2">
-          Connect the cloud provider accounts Veltrix should provision and manage infrastructure in.
-          Configure them once here — every installed app that deploys cloud resources can use them.
-        </p>
-      </div>
+    <div className="mx-auto max-w-6xl space-y-5 [overflow-wrap:anywhere]">
+      <header>
+        <h1 className="text-2xl font-bold text-content-primary sm:text-3xl">Cloud Accounts</h1>
+        <p className="mt-1 text-sm text-content-secondary">Connect the accounts your apps use to provision infrastructure.</p>
+      </header>
       <CloudAccountsView api={tenantCloudAccountApi} />
     </div>
   )

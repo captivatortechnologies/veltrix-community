@@ -44,7 +44,7 @@ jest.mock('../../../db', () => ({
 
 jest.mock('../run.service', () => ({
   SANDBOX_TAG_NAME: 'sandbox',
-  runService: { runHandler: jest.fn() },
+  runService: { listTargets: jest.fn(), runHandler: jest.fn() },
 }))
 
 jest.mock('../../logger/logger.service', () => ({
@@ -131,6 +131,20 @@ describe('POST /api/sandboxes/:id/run', () => {
       where.id === SANDBOX_ID && where.customerId === CUSTOMER_A ? SANDBOX_ROW : null,
     )
     mockRunHandler.mockResolvedValue(RUN_RESPONSE)
+  })
+
+  it('scopes target discovery to the sandbox tenant and only returns display fields', async () => {
+    const target = { id: 'dev', hostname: 'dev.test', port: '443', configTypeIds: ['policies'] }
+    const list = runService.listTargets as jest.Mock
+    list.mockResolvedValue([{ ...target, credentialId: 'private' }])
+    const get = (id: string) => app.inject({
+      method: 'GET', url: `/api/sandboxes/${id}/targets`, headers: { authorization: 'ApiKey test-key' },
+    })
+    const response = await get(SANDBOX_ID)
+    expect(response.statusCode).toBe(200)
+    expect(response.json()).toEqual([target])
+    expect((await get('55555555-5555-4555-a555-555555555555')).statusCode).toBe(404)
+    expect(list).toHaveBeenCalledTimes(1)
   })
 
   function inject(overrides: Record<string, unknown> = {}) {

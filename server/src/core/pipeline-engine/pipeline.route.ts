@@ -1,5 +1,8 @@
+import { registerCopilot } from '../copilot/routes'
+import {registerPlans,authorizePromotion} from './deployment-plan.route'
+import { ensureCanvasPermission } from '../../module/configuration-canvas/configuration-canvas.auth'
 import { FastifyInstance } from 'fastify'
-import { pipelineController } from './pipeline.controller'
+import { pipelineController, type DeploymentQuery } from './pipeline.controller'
 import { hasPermission } from '../../middlewares/authMiddleware'
 // MCP/API-key access (2026-07-23): pipeline routes accept a portal JWT or
 // a role-bound API key (verifyAuthOrApiKey). RBAC, ownership guards, tenant
@@ -41,17 +44,22 @@ const deploymentSchema = {
     id: { type: 'string', format: 'uuid' },
     canvasId: { type: 'string', format: 'uuid' },
     environmentId: { type: 'string', format: 'uuid' },
+    canRemoveCreatedLinks: { type: 'boolean' },
+    creationRollback: { type: 'string' },
+    canRemoveCreatedGroups: { type: 'boolean' },
+    previousDeploymentId: { type: ['string', 'null'] },
+    startedAt: { type: 'string', format: 'date-time' },
     status: {
       type: 'string',
       enum: ['QUEUED', 'IN_PROGRESS', 'HEALTH_CHECKING', 'PAUSED', 'SUCCEEDED', 'FAILED', 'ROLLING_BACK', 'ROLLED_BACK'],
     },
     error: { type: ['string', 'null'] },
     strategy: { type: 'string', enum: ['DIRECT', 'CANARY', 'BLUE_GREEN', 'ROLLING'] },
-    healthScore: { type: 'number' },
-    errorRate: { type: 'number' },
-    canaryPercent: { type: 'number' },
+    healthScore: { type: ['number', 'null'] },
+    errorRate: { type: ['number', 'null'] },
+    canaryPercent: { type: ['number', 'null'] },
     createdAt: { type: 'string', format: 'date-time' },
-    completedAt: { type: 'string', format: 'date-time' },
+    completedAt: { type: ['string', 'null'], format: 'date-time' },
     // App-declared deploy output for the View modal. Loosely typed (JSON), with the
     // `resources` shape pinned so it serializes reliably (fast-json-stringify would
     // otherwise strip undeclared fields).
@@ -94,12 +102,14 @@ const deploymentSchema = {
 }
 
 export async function pipelineRoutes(fastify: FastifyInstance) {
+  registerPlans(fastify)
+  registerCopilot(fastify, tenantPipelineRateLimit(24))
   // ==================== CANVAS PIPELINE ACTIONS ====================
 
   // Validate a canvas
   // @ts-ignore
   fastify.post('/canvas/:id/validate', {
-    preHandler: [verifyAuthOrApiKey, hasPermission('configuration-canvas', 'write'), ensureCanvasOwnership, tenantPipelineRateLimit(30)],
+    preHandler: [verifyAuthOrApiKey, ensureCanvasPermission('write'), ensureCanvasOwnership, tenantPipelineRateLimit(30)],
     schema: {
       tags: ['pipeline'],
       summary: 'Validate canvas',
@@ -203,6 +213,44 @@ export async function pipelineRoutes(fastify: FastifyInstance) {
 
   // ==================== DEPLOYMENT ACTIONS ====================
 
+  fastify.get('/environments', {
+    preHandler: [verifyAuthOrApiKey, hasPermission('configuration-canvas', 'read')],
+    schema: {
+      tags: ['pipeline'],
+      summary: 'List environments for pipeline filters',
+      security: [{ bearerAuth: [] }],
+      response: {
+        200: {
+          type: 'array',
+          items: { type: 'object', properties: { id: { type: 'string' }, name: { type: 'string' } } },
+        },
+      },
+    },
+    handler: pipelineController.getEnvironments,
+  })
+
+  fastify.get<{ Querystring: DeploymentQuery }>('/deployments', {
+    preHandler: [verifyAuthOrApiKey, hasPermission('configuration-canvas', 'read')],
+    schema: {
+      tags: ['pipeline'],
+      summary: 'List deployment attempts for the current tenant',
+      security: [{ bearerAuth: [] }],
+      querystring: {
+        type: 'object',
+        required: ['scope'],
+        properties: {
+          scope: { type: 'string', enum: ['active', 'failed', 'paused'] },
+          days: { type: 'integer', enum: [7] },
+          search: { type: 'string', maxLength: 120 },
+          environmentId: { type: 'string', format: 'uuid' },
+          page: { type: 'integer', minimum: 1, maximum: 1000000, default: 1 },
+          limit: { type: 'integer', minimum: 1, maximum: 100, default: 10 },
+        },
+      },
+    },
+    handler: pipelineController.listDeployments,
+  })
+
   // Get deployment status
   // @ts-ignore
   fastify.get('/deployments/:deploymentId', {
@@ -214,7 +262,35 @@ export async function pipelineRoutes(fastify: FastifyInstance) {
       params: deploymentIdParamsSchema,
       security: [{ bearerAuth: [] }],
       response: {
-        200: deploymentSchema,
+        200: {
+          ...deploymentSchema,
+          properties: {
+            ...deploymentSchema.properties,
+            recovery: {
+              type: 'object',
+              properties: {
+                version: { type: 'integer' },
+                blockedReason: { type: 'string' },
+                newerRunId: { type: 'string' },
+              },
+            },
+            startedAt: { type: 'string', format: 'date-time' },
+            canvas: {
+              type: 'object',
+              properties: { name: { type: 'string' }, toolType: { type: 'string' }, entityType: { type: 'string' } },
+            },
+            logs: {
+              type: 'array',
+              items: {
+                type: 'object',
+                properties: {
+                  id: { type: 'string' }, level: { type: 'string' }, message: { type: 'string' },
+                  timestamp: { type: 'string', format: 'date-time' },
+                },
+              },
+            },
+          },
+        },
         401: errorSchema,
         500: errorSchema,
       },
@@ -275,8 +351,24 @@ export async function pipelineRoutes(fastify: FastifyInstance) {
 
   // Resume a deployment
   // @ts-ignore
+  fastify.post('/deployments/:deploymentId/retry', {
+    preHandler: [verifyAuthOrApiKey, hasPermission('configuration-canvas', 'write'), ensureDeploymentOwnership, tenantPipelineRateLimit(30)],
+    schema: {
+      tags: ['pipeline'],
+      summary: 'Retry a failed deployment using its original version and environment',
+      params: deploymentIdParamsSchema,
+      security: [{ bearerAuth: [] }],
+      response: {
+        201: { type: 'object', properties: { deploymentId: { type: 'string' } } },
+        409: errorSchema,
+        500: errorSchema,
+      },
+    },
+    handler: pipelineController.retryDeployment,
+  })
+
   fastify.post('/deployments/:deploymentId/resume', {
-    preHandler: [verifyAuthOrApiKey, hasPermission('configuration-canvas', 'write')],
+    preHandler: [verifyAuthOrApiKey, hasPermission('configuration-canvas', 'write'), ensureDeploymentOwnership, tenantPipelineRateLimit(30)],
     schema: {
       tags: ['pipeline'],
       summary: 'Resume deployment',
@@ -296,7 +388,7 @@ export async function pipelineRoutes(fastify: FastifyInstance) {
   // Promote a deployment to next environment
   // @ts-ignore
   fastify.post('/deployments/:deploymentId/promote', {
-    preHandler: [verifyAuthOrApiKey, hasPermission('configuration-canvas', 'write')],
+    preHandler: [verifyAuthOrApiKey,hasPermission('configuration-canvas', 'write'), ensureDeploymentOwnership, authorizePromotion, tenantPipelineRateLimit(30)],
     schema: {
       tags: ['pipeline'],
       summary: 'Promote deployment',
@@ -444,6 +536,7 @@ export async function pipelineRoutes(fastify: FastifyInstance) {
         properties: {
           environmentId: { type: 'string', format: 'uuid' },
           isResolved: { type: 'boolean' },
+          severity: { type: 'string', enum: ['info', 'warning', 'critical'] },
           page: { type: 'integer', minimum: 1, default: 1 },
           limit: { type: 'integer', minimum: 1, maximum: 100, default: 20 },
         },
@@ -453,6 +546,10 @@ export async function pipelineRoutes(fastify: FastifyInstance) {
         200: {
           type: 'object',
           properties: {
+            severityCounts: {
+              type: 'object',
+              properties: { critical: { type: 'integer' }, warning: { type: 'integer' }, info: { type: 'integer' } },
+            },
             data: {
               type: 'array',
               items: {
@@ -465,8 +562,8 @@ export async function pipelineRoutes(fastify: FastifyInstance) {
                   diffs: { type: 'array' },
                   isResolved: { type: 'boolean' },
                   detectedAt: { type: 'string', format: 'date-time' },
-                  resolvedAt: { type: 'string', format: 'date-time' },
-                  resolvedAction: { type: 'string' },
+                  resolvedAt: { type: ['string', 'null'], format: 'date-time' },
+                  resolvedAction: { type: ['string', 'null'] },
                   environment: {
                     type: 'object',
                     properties: {
@@ -475,7 +572,7 @@ export async function pipelineRoutes(fastify: FastifyInstance) {
                     },
                   },
                   component: {
-                    type: 'object',
+                    type: ['object', 'null'],
                     properties: {
                       id: { type: 'string' },
                       hostname: { type: 'string' },
@@ -509,7 +606,7 @@ export async function pipelineRoutes(fastify: FastifyInstance) {
     schema: {
       tags: ['pipeline'],
       summary: 'Resolve drift',
-      description: 'Acknowledges and resolves a drift detection record',
+      description: 'Acknowledgment leaves drift open. Resolution closes the incident.',
       params: {
         type: 'object',
         required: ['driftId'],
@@ -531,8 +628,8 @@ export async function pipelineRoutes(fastify: FastifyInstance) {
           properties: {
             id: { type: 'string', format: 'uuid' },
             isResolved: { type: 'boolean' },
-            resolvedAt: { type: 'string', format: 'date-time' },
-            resolvedAction: { type: 'string' },
+            resolvedAt: { type: ['string', 'null'], format: 'date-time' },
+            resolvedAction: { type: ['string', 'null'] },
           },
         },
         401: errorSchema,

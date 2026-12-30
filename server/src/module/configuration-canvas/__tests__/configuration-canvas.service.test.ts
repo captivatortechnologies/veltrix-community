@@ -18,6 +18,8 @@ jest.mock('../../../db', () => {
     deleteMany: jest.fn(),
   });
   const db: any = {
+    user: model(),
+    tag: model(),
     configurationCanvas: model(),
     configurationCanvasComment: model(),
     configurationCanvasApproval: model(),
@@ -46,6 +48,8 @@ jest.mock('../../../module/configuration-history/configuration-history.service',
 }));
 
 const db = prisma as unknown as {
+  user: Record<string, jest.Mock>;
+  tag: Record<string, jest.Mock>;
   configurationCanvas: Record<string, jest.Mock>;
   configurationCanvasComment: Record<string, jest.Mock>;
   configurationCanvasApproval: Record<string, jest.Mock>;
@@ -472,3 +476,43 @@ describe('configurationCanvasService.update — re-approval on edit', () => {
     expect(db.configurationCanvasApproval.deleteMany).toHaveBeenCalledWith({ where: { canvasId: CANVAS } });
   });
 });
+
+describe('approval targets', () => {
+  beforeEach(() => {
+    db.configurationCanvas.findFirst.mockResolvedValue({ id: CANVAS, status: 'DRAFT', sections: [] });
+  });
+  const submit = () => configurationCanvasService.submitForApproval(CANVAS, ['user-1'], ['tag-1'], CUSTOMER, 'author');
+
+  it('requires an active reviewer in the canvas tenant', async () => {
+    db.user.findMany.mockResolvedValueOnce([]);
+    await expect(submit()).rejects.toThrow(/active approvers/);
+    expect(db.user.findMany).toHaveBeenCalledWith(expect.objectContaining({
+      where: { id: { in: ['user-1'] }, customerId: CUSTOMER, isActive: true },
+    }));
+    expect(db.$transaction).not.toHaveBeenCalled();
+  });
+
+  it('rejects a non-interactive API identity', async () => {
+    db.user.findMany.mockResolvedValueOnce([{ id: 'user-1', email: 'service@demo.apikey.system.veltrix.internal' }]);
+    await expect(submit()).rejects.toThrow(/API identities/);
+    expect(db.$transaction).not.toHaveBeenCalled();
+  });
+
+  it('requires a target in the canvas tenant', async () => {
+    db.user.findMany.mockResolvedValueOnce([{ id: 'user-1', email: 'sandbox@example.test' }]);
+    db.tag.findMany.mockResolvedValueOnce([]);
+    await expect(submit()).rejects.toThrow(/target environments/);
+    expect(db.tag.findMany).toHaveBeenCalledWith(expect.objectContaining({
+      where: { id: { in: ['tag-1'] }, customerId: CUSTOMER },
+    }));
+    expect(db.$transaction).not.toHaveBeenCalled();
+  });
+});
+
+describe('Independent approval requests', () => {
+  it.each(['creator', 'sender'])('rejects %s before saving any approvals', async reviewer => {
+    db.configurationCanvas.findFirst.mockResolvedValueOnce({ id: CANVAS, createdById: 'creator', status: 'DRAFT', sections: [] })
+    await expect(configurationCanvasService.submitForApproval(CANVAS, [reviewer], [], CUSTOMER, 'sender', undefined, true))
+      .rejects.toThrow(/Independent review/)
+  })
+})

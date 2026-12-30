@@ -129,6 +129,7 @@ export interface ConnectionOnboardingDescriptor {
   provider: string
   /** Button label in the Connections UI (e.g. "Connect Microsoft Defender"). */
   label: string
+  description?: string
   params?: ConnectionOnboardingParams
   /**
    * Optional app-provided finalize hook (extensionless path). Run in-process

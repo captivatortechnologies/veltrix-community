@@ -12,14 +12,11 @@ import { ConnectivityProvidersView } from '../../features/connectivity-providers
  */
 const ConnectivityPage: React.FC = () => {
   return (
-    <div className="container mx-auto px-4 py-8">
-      <div className="mb-6">
-        <h1 className="text-2xl font-bold text-gray-900 dark:text-gray-100">Connectivity (ZTNA)</h1>
-        <p className="text-gray-600 dark:text-gray-400 mt-2">
-          Zero-Trust Network Access providers used platform-wide to reach the servers, domains, and
-          IPs your apps deploy to. Configure them once here — every installed app can use them.
-        </p>
-      </div>
+    <div className="mx-auto max-w-6xl space-y-5 [overflow-wrap:anywhere]">
+      <header>
+        <h1 className="text-2xl font-bold text-content-primary sm:text-3xl">Connectivity (ZTNA)</h1>
+        <p className="mt-1 text-sm text-content-secondary">Choose how apps reach private servers and networks.</p>
+      </header>
       <ConnectivityProvidersView />
     </div>
   )

@@ -109,6 +109,9 @@ export interface ConfigurationCanvas {
 }
 
 export interface ConfigurationCanvasListItem {
+  appId?: string;
+  sections?: ConfigurationCanvasSection[];
+  approvalSummary?: { approved: number; total: number };
   id: string;
   name: string;
   description?: string;
@@ -147,6 +150,9 @@ export interface UpdateConfigurationCanvasRequest {
 }
 
 export interface ConfigurationCanvasHistoryEntry {
+  hasSections?: boolean;
+  submitted?: boolean;
+  independentReview?: boolean;
   id: string;
   canvasId: string;
   version: number;
@@ -221,6 +227,7 @@ export interface ApprovalStatus {
 }
 
 export interface ReviewComment {
+  mentions?: { handle: string; userId: string }[];
   id: string;
   canvasId: string;
   historyId?: string | null;
@@ -261,7 +268,9 @@ const toApiSection = (section: ConfigSection): ConfigurationCanvasSection => ({
     required: field.required,
     placeholder: field.placeholder,
     helpText: field.helpText,
-    options: field.options,
+    // YAML permits numeric choices. The API expects string option metadata,
+    // while the selected field value itself must keep its original type.
+    options: field.options?.map(option => ({ ...option, value: String(option.value) })),
     validation: field.validation,
     group: field.group,
     order: field.order,
@@ -295,6 +304,17 @@ const fromApiSection = (section: ConfigurationCanvasSection): ConfigSection => (
   })),
 });
 
+interface CanvasListParams {
+  environmentId?: string;
+  mine?: boolean;
+  toolType?: string;
+  entityType?: string;
+  status?: ConfigCanvasStatus;
+  search?: string;
+  page?: number;
+  limit?: number;
+}
+
 // API response types
 interface PaginatedResponse<T> {
   data: T[];
@@ -309,23 +329,48 @@ interface PaginatedResponse<T> {
 /**
  * Configuration Canvas API
  */
+export type MentionPerson = { id: string; name: string; handle: string }
+export type MentionNotice = { commentId: string; canvasId: string; createdAt: string; appId: string; configName: string; author: string }
+
+async function mentionsRequest<T>(path: string, markRead = false): Promise<T> {
+  const response = await fetch(ENDPOINT + path, {
+    method: markRead ? 'POST' : 'GET', credentials: 'include', headers: getAuthHeaders(false, markRead),
+  })
+  if (!response.ok) throw new Error('Could not load review mentions')
+  return response.status === 204 ? undefined as T : response.json()
+}
+
+export const reviewMentions = {
+  people: (canvasId: string) => mentionsRequest<MentionPerson[]>('/' + encodeURIComponent(canvasId) + '/mention-people'),
+  unread: () => mentionsRequest<MentionNotice[]>('/mentions/unread'),
+  read: (commentId: string) => mentionsRequest<void>('/mentions/' + encodeURIComponent(commentId) + '/read', true),
+}
+
 export const configurationCanvasApi = {
   /**
    * Get all configuration canvases
    */
-  getAll: async (params?: {
-    toolType?: string;
-    entityType?: string;
-    status?: ConfigCanvasStatus;
-    search?: string;
-    page?: number;
-    limit?: number;
-  }): Promise<ConfigurationCanvasListItem[]> => {
+  getAll: async (params?: CanvasListParams): Promise<ConfigurationCanvasListItem[]> => {
+    const singlePage = params?.page !== undefined || params?.limit !== undefined;
+    const query = singlePage ? params : { ...params, limit: 100 };
+    const first = await configurationCanvasApi.getPage(query);
+    if (singlePage) return first.data;
+    const items = [...first.data];
+    for (let page = 2; page <= first.pagination.totalPages; page++) {
+      const next = await configurationCanvasApi.getPage({ ...query, page });
+      items.push(...next.data);
+    }
+    return items;
+  },
+
+  getPage: async (params?: CanvasListParams): Promise<PaginatedResponse<ConfigurationCanvasListItem>> => {
     const queryParams = new URLSearchParams();
     if (params?.toolType) queryParams.append('toolType', params.toolType);
     if (params?.entityType) queryParams.append('entityType', params.entityType);
     if (params?.status) queryParams.append('status', params.status);
     if (params?.search) queryParams.append('search', params.search);
+    if (params?.environmentId) queryParams.append('environmentId', params.environmentId);
+    if (params?.mine) queryParams.append('mine', 'true');
     if (params?.page) queryParams.append('page', params.page.toString());
     if (params?.limit) queryParams.append('limit', params.limit.toString());
 
@@ -345,7 +390,7 @@ export const configurationCanvasApi = {
     }
 
     const result: PaginatedResponse<ConfigurationCanvasListItem> = await response.json();
-    return result.data;
+    return result;
   },
 
   /**
@@ -673,12 +718,13 @@ export const configurationCanvasApi = {
     id: string,
     approverIds: string[],
     environmentTagIds: string[] = [],
-    comment?: string
+    comment?: string,
+    independentReview?: boolean
   ): Promise<ConfigurationCanvas> => {
     const response = await fetch(`${ENDPOINT}/${id}/submit-for-approval`, {
       method: 'POST',
       headers: getAuthHeaders(true, true),
-      body: JSON.stringify({ approverIds, environmentTagIds, comment }),
+      body: JSON.stringify({ approverIds, environmentTagIds, comment, independentReview }),
       credentials: 'include',
     });
 

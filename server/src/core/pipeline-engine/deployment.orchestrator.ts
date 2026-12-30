@@ -1,3 +1,5 @@
+import { resolveReferences } from './relationships'
+import { narrowToEnvironment } from './environment-scope'
 // ========================================================================
 // Deployment Orchestrator
 //
@@ -22,9 +24,10 @@ import type {
 } from './types'
 import type { DeploymentStrategy } from '../../../../shared/types/pipeline'
 import type { Prisma } from '@prisma/client'
+import { appendStep, readJournal, rollbackPlan } from './rollback-journal'
 import { createPlatformDataApi } from './platform-data-api'
 import { toCanvasItems } from './canvasSnapshot'
-import { decryptCredentialSecrets } from '../../module/credential/credential.service'
+import { resolveAppCredential } from '../../module/okta-connector/renewal'
 import { configurationHistoryService } from '../../module/configuration-history/configuration-history.service'
 import { ConfigActionType } from '@prisma/client'
 import { resolvePermissionSnapshotForUser } from '../../lib/permissions'
@@ -49,6 +52,17 @@ export class DeploymentOrchestrator {
     // Skip if not in a deployable state (may have been cancelled/paused)
     if (deployment.status !== 'QUEUED' && deployment.status !== 'IN_PROGRESS') {
       return
+    }
+
+    if (data.recoveryLogId) {
+      const claimed = await this.db.deployment.updateMany({
+        where: {
+          id: data.deploymentId, customerId: data.customerId, status: 'QUEUED',
+          logs: { some: { id: data.recoveryLogId } },
+        },
+        data: { status: 'IN_PROGRESS' },
+      })
+      if (!claimed.count) return
     }
 
     const handlers = this.getHandlers(data.appId, data.configTypeId)
@@ -115,44 +129,66 @@ export class DeploymentOrchestrator {
   async executeRollback(data: RollbackJobData): Promise<void> {
     const deployment = await this.db.deployment.findUniqueOrThrow({
       where: { id: data.deploymentId },
-      include: { canvas: true },
+      include: { canvas: {include:{tags:{select:{tagId:true}}}} },
     })
 
-    if (!deployment.previousDeploymentId) {
-      await this.failDeployment(data.deploymentId, 'No previous deployment to rollback to')
-      return
-    }
-
-    const previousDeployment = await this.db.deployment.findUniqueOrThrow({
-      where: { id: deployment.previousDeploymentId },
+    // Manual rollback has its own queued row pointing at the run being undone.
+    // Automatic rollback operates on the failed row and must preserve its predecessor.
+    const automatic = data.automatic === true
+    if (deployment.status !== (automatic ? 'FAILED' : 'QUEUED')) return
+    const claimed = await this.db.deployment.updateMany({
+      where: {
+        id: deployment.id, status: deployment.status, customerId: deployment.customerId,
+        ...(automatic ? {
+          rolledBackAt: null,
+          canvas: {
+            status: 'DEPLOYMENT_FAILED',
+            deployments: { none: {
+              environmentId: deployment.environmentId,
+              OR: [
+                { startedAt: { gt: deployment.startedAt } },
+                { startedAt: deployment.startedAt, id: { gt: deployment.id } },
+              ],
+            } },
+          },
+        } : {}),
+      },
+      data: { status: 'ROLLING_BACK', ...(automatic ? { rolledBackAt: new Date() } : {}) },
     })
-
-    const handlers = this.getHandlers(deployment.appId, deployment.canvas.entityType)
-    if (!handlers) {
-      await this.failDeployment(data.deploymentId, 'No pipeline handlers for rollback')
-      return
-    }
+    if (!claimed.count) return
 
     try {
-      await this.updateDeployment(data.deploymentId, { status: 'IN_PROGRESS' })
+      const source = automatic ? deployment : await this.db.deployment.findFirst({
+        where: {
+          id: deployment.previousDeploymentId ?? '', canvasId: deployment.canvasId,
+          customerId: deployment.customerId, environmentId: deployment.environmentId,
+          appId: deployment.appId, status: 'ROLLING_BACK',
+        },
+      })
+      if (!source) throw new Error('No matching deployment to roll back.')
+      const handlers = this.getHandlers(deployment.appId, deployment.canvas.entityType)
+      if (!handlers) throw new Error('No pipeline handlers for rollback')
       await this.addLog(data.deploymentId, 'info', `Starting rollback: ${data.reason}`)
 
       const components = await this.getTargetComponents({
         customerId: deployment.customerId,
         appId: deployment.appId,
         configTypeId: deployment.canvas.entityType,
+        environmentId: deployment.environmentId,
       })
 
-      const snapshot = await this.getCanvasSnapshot(deployment.canvasId, previousDeployment.historyId)
-
-      for (const component of components) {
-        const ctx = await this.buildRollbackContext(
-          deployment,
-          component,
-          snapshot,
-          previousDeployment.rollbackData,
-        )
-
+      const snapshot = await this.getCanvasSnapshot(deployment.canvasId, source.historyId)
+      if (automatic && snapshot.version !== deployment.canvas.version) {
+        throw new Error('Configuration version changed. Verify the targets before recovery.')
+      }
+      const plan = rollbackPlan(source.rollbackData, components, automatic)
+      let missing = 0
+      for (const { component, payload } of plan) {
+        if (automatic && payload == null) {
+          missing++
+          continue
+        }
+        const ctx = await this.buildRollbackContext(deployment, component, snapshot, payload)
         const result = await handlers.rollback(ctx)
         if (!result.success) {
           await this.addLog(data.deploymentId, 'error', `Rollback failed on ${component.hostname}: ${result.message}`)
@@ -162,17 +198,25 @@ export class DeploymentOrchestrator {
         await this.addLog(data.deploymentId, 'info', `Rolled back ${component.hostname} successfully`)
       }
 
-      await this.updateDeployment(data.deploymentId, {
-        status: 'ROLLED_BACK',
-        completedAt: new Date(),
+      if (missing) throw new Error(`Missing undo data for ${missing} deployment step(s). Review the targets manually.`)
+      await this.db.$transaction(async tx => {
+        await tx.deployment.update({
+          where: { id: deployment.id }, data: { status: 'ROLLED_BACK', completedAt: new Date() },
+        })
+        if (!automatic) {
+          await tx.deployment.update({ where: { id: source.id }, data: { status: 'ROLLED_BACK' } })
+        }
+        // A destination rollback must preserve the status of a still-live source.
+        const otherRuns=deployment.canvas.tags?.some(t=>t.tagId!==deployment.environmentId)
+          ? await tx.deployment.findMany({
+              where:{canvasId:deployment.canvasId,customerId:deployment.customerId,environmentId:{not:deployment.environmentId}},
+              orderBy:{startedAt:'desc'},distinct:['environmentId'],select:{status:true,rolledBackAt:true}
+            }):[]
+        const stillLive=otherRuns.some(r=>r.status==='SUCCEEDED'&&!r.rolledBackAt)
+        await tx.configurationCanvas.update({
+          where: { id: deployment.canvasId }, data: { status: stillLive?'DEPLOYED':'ROLLED_BACK', lastDeployError: null },
+        })
       })
-
-      // Mark the original deployment as rolled back too
-      await this.updateDeployment(deployment.previousDeploymentId, {
-        status: 'ROLLED_BACK',
-      })
-
-      await this.updateCanvas(deployment.canvasId, 'ROLLED_BACK')
       await this.addLog(data.deploymentId, 'info', 'Rollback completed successfully')
     } catch (err) {
       const message = err instanceof Error ? err.message : 'Rollback failed'
@@ -188,11 +232,18 @@ export class DeploymentOrchestrator {
     handlers: PipelineHandlers,
     components: ComponentRef[],
   ): Promise<void> {
-    const snapshot = await this.getCanvasSnapshot(data.canvasId, data.historyId)
+    const snapshot = await this.getCanvasSnapshot(data.canvasId, data.historyId, true)
+    // Health runs before SUCCEEDED. Keep new IDs local to this run and exact target.
+    const payloads = new Map<ComponentRef, unknown>()
 
     for (const component of components) {
       const ctx = await this.buildDeployContext(data, component, snapshot)
       const result = await handlers.deploy(ctx)
+      payloads.set(component, result.rollbackData)
+      // A failed handler can still have made changes. Save its recovery payload first.
+      if (result.success || result.rollbackData != null) {
+        await this.persistRollbackData(data.deploymentId, component, result.rollbackData)
+      }
 
       if (!result.success) {
         throw new Error(`Deploy failed on ${component.hostname}: ${result.message}`)
@@ -200,13 +251,12 @@ export class DeploymentOrchestrator {
 
       await this.addLog(data.deploymentId, 'info', `Deployed to ${component.hostname}: ${result.message}`)
 
-      // Store rollback data (rename-safe resourceIds + prior state).
-      await this.persistRollbackData(data.deploymentId, result.rollbackData)
       await this.persistArtifacts(data.deploymentId, result.artifacts)
     }
 
     // Final health check
-    await this.runHealthChecks(data, handlers, components)
+    const health = await this.runHealthChecks(data, handlers, components, payloads)
+    if (!health.healthy) throw new Error(`Direct deployment health check failed (score: ${health.score})`)
     await this.succeedDeployment(data)
   }
 
@@ -218,7 +268,7 @@ export class DeploymentOrchestrator {
     handlers: PipelineHandlers,
     components: ComponentRef[],
   ): Promise<void> {
-    const snapshot = await this.getCanvasSnapshot(data.canvasId, data.historyId)
+    const snapshot = await this.getCanvasSnapshot(data.canvasId, data.historyId, true)
 
     for (let i = 0; i < components.length; i++) {
       // Check if paused
@@ -233,18 +283,20 @@ export class DeploymentOrchestrator {
 
       const ctx = await this.buildDeployContext(data, component, snapshot)
       const result = await handlers.deploy(ctx)
+      // A failed handler can still have made changes. Save its recovery payload first.
+      if (result.success || result.rollbackData != null) {
+        await this.persistRollbackData(data.deploymentId, component, result.rollbackData)
+      }
 
       if (!result.success) {
         throw new Error(`Deploy failed on ${component.hostname}: ${result.message}`)
       }
 
-      // Store rollback data (rename-safe resourceIds + prior state).
-      await this.persistRollbackData(data.deploymentId, result.rollbackData)
       await this.persistArtifacts(data.deploymentId, result.artifacts)
 
       // Health check after each component
       const healthCtx = await this.buildHealthCheckContext(data, component)
-      const health = await handlers.healthCheck(healthCtx)
+      const health = await handlers.healthCheck({ ...healthCtx, currentRollbackData: result.rollbackData })
 
       if (!health.healthy) {
         throw new Error(`Health check failed on ${component.hostname} (score: ${health.score})`)
@@ -270,12 +322,17 @@ export class DeploymentOrchestrator {
   ): Promise<void> {
     const policy = await this.getPolicy(data.environmentId, data.customerId, data.appId)
     const steps = policy?.canarySteps || [10, 25, 50, 100]
-    const snapshot = await this.getCanvasSnapshot(data.canvasId, data.historyId)
+    const snapshot = await this.getCanvasSnapshot(data.canvasId, data.historyId, true)
+    // Health runs before SUCCEEDED. Keep new IDs local to this run and exact target.
+    const payloads = new Map<ComponentRef, unknown>()
 
     for (const percent of steps) {
       // Check if paused
       const current = await this.db.deployment.findUniqueOrThrow({ where: { id: data.deploymentId } })
-      if (current.status === 'PAUSED') return
+      if (current.status === 'PAUSED') {
+        await this.addLog(data.deploymentId, 'info', 'Deployment paused')
+        return
+      }
 
       const targetCount = Math.max(1, Math.ceil(components.length * (percent / 100)))
       const targetComponents = components.slice(0, targetCount)
@@ -285,19 +342,22 @@ export class DeploymentOrchestrator {
 
       for (const component of targetComponents) {
         const ctx = await this.buildDeployContext(data, component, snapshot, percent)
-        const result = await handlers.deploy(ctx)
+        const result = await handlers.deploy({ ...ctx, currentRollbackData: payloads.get(component) })
+        payloads.set(component, result.rollbackData)
+        // A failed handler can still have made changes. Save its recovery payload first.
+        if (result.success || result.rollbackData != null) {
+          await this.persistRollbackData(data.deploymentId, component, result.rollbackData)
+        }
         if (!result.success) {
           throw new Error(`Canary deploy failed on ${component.hostname}: ${result.message}`)
         }
-        // Store rollback data (rename-safe resourceIds + prior state).
-        await this.persistRollbackData(data.deploymentId, result.rollbackData)
         await this.persistArtifacts(data.deploymentId, result.artifacts)
-      await this.persistArtifacts(data.deploymentId, result.artifacts)
+        await this.persistArtifacts(data.deploymentId, result.artifacts)
       }
 
       // Health check at each canary step
       await this.updateDeployment(data.deploymentId, { status: 'HEALTH_CHECKING' })
-      const healthResults = await this.runHealthChecks(data, handlers, targetComponents)
+      const healthResults = await this.runHealthChecks(data, handlers, targetComponents, payloads)
 
       if (!healthResults.healthy) {
         throw new Error(`Canary health check failed at ${percent}% (score: ${healthResults.score})`)
@@ -318,18 +378,23 @@ export class DeploymentOrchestrator {
     handlers: PipelineHandlers,
     components: ComponentRef[],
   ): Promise<void> {
-    const snapshot = await this.getCanvasSnapshot(data.canvasId, data.historyId)
+    const snapshot = await this.getCanvasSnapshot(data.canvasId, data.historyId, true)
+    // Health runs before SUCCEEDED. Keep new IDs local to this run and exact target.
+    const payloads = new Map<ComponentRef, unknown>()
 
     // Phase 1: Deploy to all components (the "green" deployment)
     await this.addLog(data.deploymentId, 'info', 'Blue-green: deploying to green environment')
     for (const component of components) {
       const ctx = await this.buildDeployContext(data, component, snapshot)
       const result = await handlers.deploy(ctx)
+      payloads.set(component, result.rollbackData)
+      // A failed handler can still have made changes. Save its recovery payload first.
+      if (result.success || result.rollbackData != null) {
+        await this.persistRollbackData(data.deploymentId, component, result.rollbackData)
+      }
       if (!result.success) {
         throw new Error(`Blue-green deploy failed on ${component.hostname}: ${result.message}`)
       }
-      // Store rollback data (rename-safe resourceIds + prior state).
-      await this.persistRollbackData(data.deploymentId, result.rollbackData)
       await this.persistArtifacts(data.deploymentId, result.artifacts)
     }
 
@@ -337,7 +402,7 @@ export class DeploymentOrchestrator {
     await this.addLog(data.deploymentId, 'info', 'Blue-green: running health checks on green')
     await this.updateDeployment(data.deploymentId, { status: 'HEALTH_CHECKING' })
 
-    const healthResults = await this.runHealthChecks(data, handlers, components)
+    const healthResults = await this.runHealthChecks(data, handlers, components, payloads)
     if (!healthResults.healthy) {
       throw new Error(`Blue-green health check failed (score: ${healthResults.score}). Blue stays active.`)
     }
@@ -354,13 +419,14 @@ export class DeploymentOrchestrator {
     data: DeployJobData,
     handlers: PipelineHandlers,
     components: ComponentRef[],
+    current?: ReadonlyMap<ComponentRef, unknown>,
   ): Promise<{ healthy: boolean; score: number }> {
     let totalScore = 0
     let allHealthy = true
 
     for (const component of components) {
       const ctx = await this.buildHealthCheckContext(data, component)
-      const result = await handlers.healthCheck(ctx)
+      const result = await handlers.healthCheck({ ...ctx, currentRollbackData: current?.get(component) })
       totalScore += result.score
       if (!result.healthy) allHealthy = false
 
@@ -384,21 +450,22 @@ export class DeploymentOrchestrator {
   // ------------------------------------------------------------------
   private async checkAutoRollback(data: DeployJobData): Promise<void> {
     const policy = await this.getPolicy(data.environmentId, data.customerId, data.appId)
-    if (!policy?.autoRollbackOnError) return
+    if (!data.planRecovery && !policy?.autoRollbackOnError) return
 
     const deployment = await this.db.deployment.findUniqueOrThrow({
       where: { id: data.deploymentId },
     })
 
-    if (!deployment.previousDeploymentId) {
-      await this.addLog(data.deploymentId, 'warn', 'Auto-rollback: no previous deployment to rollback to')
+    if (!readJournal(deployment.rollbackData)?.steps.some(step => step.payload != null)) {
+      await this.addLog(data.deploymentId, 'warn', 'No recorded changes to undo automatically. Verify the target state.')
       return
     }
 
-    await this.addLog(data.deploymentId, 'info', 'Auto-rollback triggered by environment policy')
+    await this.addLog(data.deploymentId, 'info', data.planRecovery ? 'Automatic deployment plan recovery' : 'Auto-rollback triggered by environment policy')
 
     await this.enqueueJob('pipeline-rollback', {
       deploymentId: data.deploymentId,
+      automatic: true,
       reason: 'Auto-rollback triggered by deployment failure',
       triggeredById: data.triggeredById,
     } satisfies RollbackJobData)
@@ -422,11 +489,11 @@ export class DeploymentOrchestrator {
       appId: data.appId,
       customerId: data.customerId,
       configTypeId: data.configTypeId,
-      canvas: snapshot,
+      canvas: await resolveReferences(this.db, data.customerId, data.environmentId, snapshot),
       environment: { id: env.id, name: env.name },
       user: { id: user.id, email: user.email, name: user.name },
       settings: {},
-      platform: createPlatformDataApi(this.db, data.customerId),
+      platform: createPlatformDataApi(this.db, data.customerId, component.id, data.environmentId, component.hostname),
       permissions: await resolvePermissionSnapshotForUser(user.id),
       component,
       credential,
@@ -456,7 +523,7 @@ export class DeploymentOrchestrator {
       environment: { id: env.id, name: env.name },
       user: { id: user.id, email: user.email, name: user.name },
       settings: {},
-      platform: createPlatformDataApi(this.db, deployment.customerId),
+      platform: createPlatformDataApi(this.db, deployment.customerId, component.id, deployment.environmentId, component.hostname),
       permissions: await resolvePermissionSnapshotForUser(user.id),
       component,
       credential,
@@ -474,17 +541,17 @@ export class DeploymentOrchestrator {
     const { credential, connectivity, connectivityProvider } = await this.getComponentAccess(component.id)
     const user = await this.db.user.findUniqueOrThrow({ where: { id: data.triggeredById } })
     const env = await this.db.tag.findUniqueOrThrow({ where: { id: data.environmentId } })
-    const snapshot = await this.getCanvasSnapshot(data.canvasId, data.historyId)
+    const snapshot = await this.getCanvasSnapshot(data.canvasId, data.historyId, true)
 
     return {
       appId: data.appId,
       customerId: data.customerId,
       configTypeId: data.configTypeId,
-      canvas: snapshot,
+      canvas: await resolveReferences(this.db, data.customerId, data.environmentId, snapshot),
       environment: { id: env.id, name: env.name },
       user: { id: user.id, email: user.email, name: user.name },
       settings: {},
-      platform: createPlatformDataApi(this.db, data.customerId),
+      platform: createPlatformDataApi(this.db, data.customerId, component.id, data.environmentId, component.hostname),
       permissions: await resolvePermissionSnapshotForUser(user.id),
       component,
       credential,
@@ -497,7 +564,7 @@ export class DeploymentOrchestrator {
   // DATA HELPERS
   // ------------------------------------------------------------------
 
-  private async getTargetComponents(data: { customerId: string; appId: string; configTypeId: string }): Promise<ComponentRef[]> {
+  private async getTargetComponents(data: { customerId: string; appId: string; configTypeId: string; environmentId?: string }): Promise<ComponentRef[]> {
     // `data.appId` is the app SLUG (canvas.toolType, e.g. 'crowdstrike-edr'), but
     // AppConfigurationType.appId stores the App UUID. Resolve the App by slug
     // first, then look up its config type to know which component types to target.
@@ -509,15 +576,12 @@ export class DeploymentOrchestrator {
       : null
 
     if (!configType) {
-      // Couldn't resolve the app/config type: preserve prior behavior (target all
-      // of the customer's components) but log a warning so it's diagnosable.
-      const { loggerService } = await import('../../module/logger/logger.service')
-      loggerService.warn(
-        `[deployment-orchestrator] Could not resolve component-type filter for app '${data.appId}' / configType '${data.configTypeId}' (customer ${data.customerId}); targeting ALL components`,
-      )
+      // Missing registration must never broaden a deploy or rollback to every tool.
+      throw new Error('Cannot resolve deployment targets for ' + data.appId + '/' + data.configTypeId)
     }
 
-    const components = await this.db.component.findMany({
+    const candidates = await this.db.component.findMany({
+      include: { tags: true },
       where: {
         customerId: data.customerId,
         ...(configType?.componentTypes?.length
@@ -525,6 +589,12 @@ export class DeploymentOrchestrator {
           : {}),
       },
     })
+
+    const components = data.environmentId ? narrowToEnvironment(candidates, data.environmentId) : candidates
+    if (data.appId === 'okta-identity' && (components.length !== 1 ||
+      !components[0].type.includes('okta-org') || !components[0].tags.some(t => t.tagId === data.environmentId))) {
+      throw new Error('Select exactly one registered Okta organization in the target environment.')
+    }
 
     return components.map((c) => ({
       id: c.id,
@@ -551,12 +621,12 @@ export class DeploymentOrchestrator {
     const component = await this.db.component.findUnique({ where: { id: componentId } })
     const rawCredential = component
       ? component.credentialId
-        ? await this.db.credential.findUnique({ where: { id: component.credentialId } })
+        ? await this.db.credential.findFirst({ where: { id: component.credentialId, customerId: component.customerId } })
         : await this.db.credential.findFirst({
             where: { toolId: component.toolId, customerId: component.customerId },
           })
       : null
-    const credential = rawCredential ? decryptCredentialSecrets(rawCredential) : null
+    const credential = rawCredential ? await resolveAppCredential(rawCredential) : null
 
     // Resolve the connectivity provider for THIS server: honour the server's
     // explicit choice (component.connectivityProviderId — BYO) first, falling
@@ -620,9 +690,9 @@ export class DeploymentOrchestrator {
     }
   }
 
-  private async getCanvasSnapshot(canvasId: string, historyId: string): Promise<CanvasSnapshot> {
+  private async getCanvasSnapshot(canvasId: string, historyId: string, requireCurrent = false): Promise<CanvasSnapshot> {
     const history = await this.db.configurationCanvasHistory.findUniqueOrThrow({
-      where: { id: historyId },
+      where: { id: historyId, canvasId },
     })
 
     const canvas = await this.db.configurationCanvas.findUniqueOrThrow({
@@ -630,6 +700,9 @@ export class DeploymentOrchestrator {
       include: { sections: { include: { fields: true } } },
     })
 
+    if (requireCurrent && history.version !== canvas.version) {
+      throw new Error('Configuration version changed after queueing. Review the current version before deploying.')
+    }
     const items = toCanvasItems(canvas.sections)
     return {
       id: history.id,
@@ -679,20 +752,15 @@ export class DeploymentOrchestrator {
     await this.db.deployment.update({ where: { id }, data })
   }
 
-  /**
-   * Persist a deploy handler's rollbackData onto the Deployment. This carries the
-   * app's rename-safe identity map (e.g. Okta `resourceIds`: canvas item id -> Okta
-   * id) and prior state forward, and is what the NEXT deploy reads to update the
-   * same external object instead of recreating it — and what rollback reverts to.
-   * Every strategy must call this after a successful deploy; historically only
-   * DIRECT did, so ROLLING/CANARY/BLUE_GREEN silently dropped it (renames recreated,
-   * rollback had nothing to restore).
-   */
-  private async persistRollbackData(deploymentId: string, rollbackData: unknown) {
-    if (!rollbackData) return
+  // Strategies run one handler at a time. Keep the journal across pause/resume.
+  private async persistRollbackData(deploymentId: string, component: ComponentRef, payload: unknown) {
+    const prior = await this.db.deployment.findUniqueOrThrow({
+      where: { id: deploymentId }, select: { rollbackData: true },
+    })
+    const journal = appendStep(prior.rollbackData, component.id, payload, component.hostname)
     await this.db.deployment.update({
       where: { id: deploymentId },
-      data: { rollbackData: rollbackData as Prisma.InputJsonValue },
+      data: { rollbackData: journal as unknown as Prisma.InputJsonValue },
     })
   }
 

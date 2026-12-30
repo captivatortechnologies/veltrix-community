@@ -46,7 +46,7 @@ import type { AppManifest } from '../../../../shared/types/app'
 import { loggerService } from '../logger/logger.service'
 import { getSandboxConfig, getSandboxDir } from './sandbox.config'
 import { toCanvasItems } from '../../core/pipeline-engine/canvasSnapshot'
-import { decryptCredentialSecrets } from '../credential/credential.service'
+import { resolveAppCredential } from '../okta-connector/renewal'
 import { sandboxRegistry, type RegisteredSandboxApp, type SandboxConfigTypeEntry } from './sandbox-registry'
 import {
   invokeSandboxHandler,
@@ -87,14 +87,15 @@ interface SandboxComponentRef {
 async function getSandboxTaggedComponents(
   customerId: string,
   componentTypes: string[],
-): Promise<SandboxComponentRef[]> {
+): Promise<Array<SandboxComponentRef & { credentialId: string | null }>> {
   return prisma.component.findMany({
     where: {
       customerId,
       tags: { some: { tag: { name: SANDBOX_TAG_NAME, customerId } } },
       ...(componentTypes.length ? { type: { hasSome: componentTypes } } : {}),
     },
-    select: { id: true, hostname: true, port: true, type: true, toolId: true },
+    select: { id: true, hostname: true, port: true, type: true, toolId: true, credentialId: true },
+    orderBy: [{ hostname: 'asc' }, { id: 'asc' }],
   })
 }
 
@@ -103,17 +104,23 @@ async function getSandboxTaggedComponents(
  * explicitly tagged "sandbox". Untagged (production) credentials can never
  * be selected because the tag filter is part of the query itself.
  */
-async function getSandboxTaggedCredential(customerId: string, toolId: string) {
-  const rawCredential = await prisma.credential.findFirst({
+async function getSandboxTaggedCredential(customerId: string, toolId: string, credentialId: string | null) {
+  const matches = await prisma.credential.findMany({
+    take: 2,
     where: {
       customerId,
       toolId,
+      ...(credentialId ? { id: credentialId } : {}),
       tags: { some: { tag: { name: SANDBOX_TAG_NAME, customerId } } },
     },
   })
+  if (matches.length > 1) {
+    throw new SandboxError('Multiple sandbox credentials match. Link one to this target before running checks.', 400)
+  }
+  const [rawCredential] = matches
   if (!rawCredential) return null
   // Secrets are encrypted at rest — decrypt before handing to the sandbox handler.
-  const credential = decryptCredentialSecrets(rawCredential)
+  const credential = await resolveAppCredential(rawCredential)
   return {
     id: credential.id,
     name: credential.name,
@@ -246,6 +253,19 @@ function resolveHandlerArtifact(
 // ---------------------------------------------------------------------------
 
 export const runService = {
+  async listTargets(sandbox: Sandbox) {
+    assertRunnable(sandbox)
+    const app = resolveRegistryEntry(sandbox)
+    const components = await getSandboxTaggedComponents(sandbox.customerId, [])
+    const configs = Array.from(app.configTypes.entries())
+    return components.map(({ id, hostname, port, type }) => ({
+      id, hostname, port,
+      configTypeIds: configs
+        .filter(([, config]) => !config.componentTypes.length || config.componentTypes.some(t => type.includes(t)))
+        .map(([configId]) => configId),
+    })).filter(target => target.configTypeIds.length > 0)
+  },
+
   async runHandler(
     sandbox: Sandbox,
     body: RunSandboxRequest,
@@ -275,10 +295,13 @@ export const runService = {
     const handlerPath = resolveHandlerArtifact(configType, handler)
 
     // --- Target + access resolution (all queries are tag-restricted) ---
-    const sandboxComponents = await getSandboxTaggedComponents(
+    const targets = await getSandboxTaggedComponents(
       sandbox.customerId,
       configType.componentTypes,
     )
+
+    // Keep the credential binding inside the service, including for platform lookups.
+    const sandboxComponents = targets.map(({ id, hostname, port, type, toolId }) => ({ id, hostname, port, type, toolId }))
 
     const needsComponent = handler === 'healthCheck' || handler === 'driftDetect'
     let component: SandboxComponentRef | null = null
@@ -295,6 +318,9 @@ export const runService = {
           )
         }
       } else {
+        if (sandboxComponents.length > 1) {
+          throw new SandboxError('Multiple sandbox targets match. Specify a componentId to run this check.', 400)
+        }
         component = sandboxComponents[0] ?? null
         if (!component) {
           throw new SandboxError(
@@ -303,7 +329,8 @@ export const runService = {
           )
         }
       }
-      credential = await getSandboxTaggedCredential(sandbox.customerId, component.toolId)
+      const binding = targets.find(t => t.id === component.id)
+      credential = await getSandboxTaggedCredential(sandbox.customerId, component.toolId, binding?.credentialId ?? null)
       connectivity = await getComponentConnectivity(component.id)
     }
 

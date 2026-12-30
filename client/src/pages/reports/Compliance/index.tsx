@@ -1,3 +1,5 @@
+import { useSearchParams } from 'react-router-dom';
+import { Modal } from '@/components/shared/Modal/Modal';
 import React, { useState, useRef } from 'react';
 import ReportPage from '@/components/reports/ReportPage';
 import { ReportStatus } from '@/components/reports/ReportStatus';
@@ -38,7 +40,16 @@ ChartJS.register(
  */
 const CompliancePage: React.FC = () => {
   const query = useComplianceReport();
-  const [selectedFramework, setSelectedFramework] = useState<string | null>(null);
+  const [params, setParams] = useSearchParams();
+  const frameworkParam = params.get('framework');
+  const setSelectedFramework = (id: string | null) => {
+    const next = new URLSearchParams(params);
+    if (id) next.set('framework', id);
+    else next.delete('framework');
+    setParams(next, { replace: true });
+  };
+  const [openControlId, setOpenControlId] = useState<string | null>(null);
+  const [showCharts, setShowCharts] = useState(false);
   const [searchTerm, setSearchTerm] = useState('');
   const [compliance, setCompliance] = useState<'all' | 'compliant' | 'non-compliant'>('all');
 
@@ -50,17 +61,23 @@ const CompliancePage: React.FC = () => {
   // hook order) — ReportStatus takes over rendering the loading/error UI instead.
   const { frameworks: frameworksData, controls: controlsDataList } = query.data ?? { frameworks: [], controls: [] };
 
+  const selectedFramework = frameworksData.find(item =>
+    item.id === frameworkParam || item.name === frameworkParam
+  )?.id ?? null;
+  const filtering = Boolean(selectedFramework || searchTerm.trim() || compliance !== 'all');
+  const openControl = controlsDataList.find(item => item.id === openControlId);
+
   // Filter controls based on selected framework and search term
   const filteredControls = filterControls(
     controlsDataList,
     selectedFramework,
-    searchTerm,
+    searchTerm.trim(),
     compliance
   );
 
   // Prepare export data based on what's currently visible
   const getExportData = (): Record<string, unknown>[] => {
-    if (selectedFramework) {
+    if (filtering) {
       return prepareControlsExportData(filteredControls, frameworksData);
     } else {
       return prepareFrameworksExportData(frameworksData);
@@ -147,11 +164,11 @@ const CompliancePage: React.FC = () => {
       exportData={getExportData()}
       contentSelector="#compliance-content"
       actions={
-        <div className="flex space-x-2">
-          <select
+        <div className="flex flex-wrap items-center gap-2">
+          <select aria-label="Filter controls by compliance status"
             value={compliance}
             onChange={(e) => setCompliance(e.target.value as 'all' | 'compliant' | 'non-compliant')}
-            className="px-3 py-1 border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-700 rounded-md text-sm text-gray-700 dark:text-gray-200"
+            className="min-h-10 min-w-0 max-w-full flex-1 rounded-lg px-3 py-1 border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-700 rounded-md text-sm text-gray-700 dark:text-gray-200"
           >
             <option value="all">All Controls</option>
             <option value="compliant">Compliant</option>
@@ -159,11 +176,14 @@ const CompliancePage: React.FC = () => {
           </select>
           <input
             type="text"
+            aria-label="Search controls"
             placeholder="Search controls..."
             value={searchTerm}
             onChange={(e) => setSearchTerm(e.target.value)}
-            className="px-3 py-1 border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-700 rounded-md text-sm text-gray-700 dark:text-gray-200"
+            className="min-h-10 min-w-0 max-w-full flex-1 rounded-lg px-3 py-1 border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-700 rounded-md text-sm text-gray-700 dark:text-gray-200"
           />
+          {(filtering || frameworkParam) && <button type="button" className="min-h-10 px-2 text-sm font-medium underline underline-offset-2"
+            onClick={() => { setSelectedFramework(null); setCompliance('all'); setSearchTerm(''); }}>Clear filters</button>}
         </div>
       }
     >
@@ -174,10 +194,14 @@ const CompliancePage: React.FC = () => {
         onRetry={query.refetch}
       >
         <div id="compliance-content" ref={contentRef}>
-          {/* Compliance Charts Section */}
-          <div className="grid grid-cols-1 lg:grid-cols-3 gap-6 mb-8">
+          {frameworkParam && !selectedFramework && <p role="status" className="mb-4 text-sm text-content-secondary">This framework is unavailable. Showing all frameworks.</p>}
+          <details onToggle={event => setShowCharts(event.currentTarget.open)} className="mb-5 rounded-xl border border-border bg-surface-raised">
+            <summary className="cursor-pointer px-4 py-3 text-sm font-semibold">Framework scores and charts</summary>
+            {showCharts && <div className="min-w-0 p-3">
+
+          <div className="grid grid-cols-1 gap-4 lg:grid-cols-3">
             {/* Framework Compliance Radar Chart */}
-            <div className="col-span-2 bg-white dark:bg-gray-800 rounded-lg shadow p-5">
+            <div className="min-w-0 lg:col-span-2 bg-white dark:bg-gray-800 rounded-lg shadow p-5">
               <h3 className="text-lg font-medium mb-4 text-gray-700 dark:text-gray-300">Compliance Framework Scores</h3>
               <div style={{ height: '300px' }}>
                 <Radar
@@ -222,7 +246,7 @@ const CompliancePage: React.FC = () => {
             </div>
 
             {/* Overall Compliance Status */}
-            <div className="bg-white dark:bg-gray-800 rounded-lg shadow p-5">
+            <div className="min-w-0 bg-white dark:bg-gray-800 rounded-lg shadow p-5">
               <h3 className="text-lg font-medium mb-4 text-gray-700 dark:text-gray-300">Compliance Status Distribution</h3>
               <div style={{ height: '300px' }}>
                 <Doughnut
@@ -258,7 +282,7 @@ const CompliancePage: React.FC = () => {
           </div>
 
           {/* Controls by Framework Chart */}
-          <div className="bg-white dark:bg-gray-800 rounded-lg shadow p-5 mb-8">
+          <div className="min-w-0 bg-white dark:bg-gray-800 rounded-lg shadow p-5 mb-8">
             <h3 className="text-lg font-medium mb-4 text-gray-700 dark:text-gray-300">Controls by Framework</h3>
             <div style={{ height: '300px' }}>
               <Bar
@@ -302,116 +326,90 @@ const CompliancePage: React.FC = () => {
               />
             </div>
           </div>
+            </div>}
+          </details>
 
           {/* Compliance Frameworks Cards */}
-          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6 mb-8">
-            {frameworksData.map((framework) => (
-              <div
-                key={framework.id}
-                className={`bg-white dark:bg-gray-800 rounded-lg shadow p-5 cursor-pointer transition-all duration-200 ${
-                  selectedFramework === framework.id
-                    ? 'ring-2 ring-amber-500 dark:ring-amber-400'
-                    : 'hover:shadow-md'
-                }`}
-                onClick={() => setSelectedFramework(selectedFramework === framework.id ? null : framework.id)}
-              >
-                <div className="flex justify-between items-start mb-3">
-                  <div>
-                    <h3 className="font-semibold text-lg">{framework.name}</h3>
-                    <p className="text-sm text-gray-500 dark:text-gray-400">{framework.description}</p>
-                  </div>
-                  <span className={`px-2 py-1 rounded-full text-xs font-medium ${getStatusColorClass(framework.status)}`}>
-                    {framework.status}
+          {!searchTerm.trim() && compliance === 'all' && (
+            <div className="mb-5 grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
+              {frameworksData.map(framework => (
+                <button key={framework.id} type="button" aria-pressed={selectedFramework === framework.id}
+                  onClick={() => setSelectedFramework(selectedFramework === framework.id ? null : framework.id)}
+                  className="min-w-0 rounded-xl border border-border bg-surface-raised p-4 text-left shadow-sm hover:border-primary focus-visible:ring-2 focus-visible:ring-primary aria-pressed:border-primary aria-pressed:ring-1 aria-pressed:ring-primary">
+                  <span className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="font-semibold">{framework.name}</span>
+                    <span className={`rounded-full px-2 py-1 text-xs font-medium ${getStatusColorClass(framework.status)}`}>{framework.status}</span>
                   </span>
-                </div>
-
-                <div className="mt-1 mb-3">
-                  <div className="flex justify-between mb-1">
-                    <span className="text-sm font-medium">Compliance Score</span>
-                    <span className="text-sm font-medium">{framework.score}%</span>
-                  </div>
-                  <div className="w-full bg-gray-200 dark:bg-gray-700 rounded-full h-2">
-                    <div
-                      className={`h-2 rounded-full ${getScoreColorClass(framework.score)}`}
-                      style={{ width: `${framework.score}%` }}
-                    ></div>
-                  </div>
-                </div>
-
-                <div className="flex justify-between text-sm mb-2">
-                  <div>
-                    <div className="text-gray-500 dark:text-gray-400">Total Controls</div>
-                    <div className="font-semibold">{framework.controls.total}</div>
-                  </div>
-                  <div>
-                    <div className="text-green-500">Compliant</div>
-                    <div className="font-semibold">{framework.controls.compliant}</div>
-                  </div>
-                  <div>
-                    <div className="text-red-500">Non-Compliant</div>
-                    <div className="font-semibold">{framework.controls.nonCompliant}</div>
-                  </div>
-                </div>
-
-                <div className="text-sm text-gray-500 dark:text-gray-400 mt-3">
-                  Last assessed: {formatDate(framework.lastAssessment)}
-                </div>
-              </div>
-            ))}
-          </div>
+                  <span className="mt-1 block text-sm text-content-secondary">{framework.description}</span>
+                  <span className="my-3 flex items-center gap-3">
+                    <span className="h-2 flex-1 overflow-hidden rounded-full bg-surface-sunken">
+                      <span className={`block h-full rounded-full ${getScoreColorClass(framework.score)}`} style={{ width: framework.score + '%' }} />
+                    </span>
+                    <span className="text-sm font-semibold tabular-nums">{framework.score}%</span>
+                  </span>
+                  <span className="block text-xs text-content-secondary">{framework.controls.compliant} of {framework.controls.total} compliant · {framework.controls.nonCompliant} non-compliant</span>
+                  <span className="mt-1 block text-xs text-content-secondary">Assessed {formatDate(framework.lastAssessment)}</span>
+                </button>
+              ))}
+            </div>
+          )}
 
           {/* Controls Table */}
-          <div className="bg-white dark:bg-gray-800 shadow rounded-lg p-6">
-            <h3 className="text-lg font-medium mb-4">
+          <div className="min-w-0 rounded-xl border border-border bg-surface-raised p-4 shadow-sm">
+            <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+            <h3 className="text-lg font-semibold">
               {selectedFramework
                 ? `${frameworksData.find(f => f.id === selectedFramework)?.name} Controls`
                 : 'All Controls'}
             </h3>
+            <span role="status" className="text-sm text-content-secondary">{filteredControls.length} of {controlsDataList.length} controls</span>
+            </div>
 
             {filteredControls.length > 0 ? (
               <div className="overflow-x-auto">
-                <table className="min-w-full divide-y divide-gray-200 dark:divide-gray-700">
-                  <thead className="bg-gray-50 dark:bg-gray-700">
+                <table className="block w-full text-left xl:table">
+                  <thead className="sr-only xl:not-sr-only bg-gray-50 dark:bg-gray-700">
                     <tr>
-                      <th scope="col" className="px-6 py-3 text-left text-xs font-medium text-gray-500 dark:text-gray-400 uppercase tracking-wider">
+                      <th scope="col" className="px-3 py-3 text-left text-xs font-medium text-gray-500 dark:text-gray-400 uppercase tracking-wider">
                         Control ID
                       </th>
-                      <th scope="col" className="px-6 py-3 text-left text-xs font-medium text-gray-500 dark:text-gray-400 uppercase tracking-wider">
+                      <th scope="col" className="px-3 py-3 text-left text-xs font-medium text-gray-500 dark:text-gray-400 uppercase tracking-wider">
                         Title
                       </th>
-                      <th scope="col" className="px-6 py-3 text-left text-xs font-medium text-gray-500 dark:text-gray-400 uppercase tracking-wider">
+                      <th scope="col" className="px-3 py-3 text-left text-xs font-medium text-gray-500 dark:text-gray-400 uppercase tracking-wider">
                         Status
                       </th>
-                      <th scope="col" className="px-6 py-3 text-left text-xs font-medium text-gray-500 dark:text-gray-400 uppercase tracking-wider">
+                      <th scope="col" className="px-3 py-3 text-left text-xs font-medium text-gray-500 dark:text-gray-400 uppercase tracking-wider">
                         Last Tested
                       </th>
-                      <th scope="col" className="px-6 py-3 text-right text-xs font-medium text-gray-500 dark:text-gray-400 uppercase tracking-wider">
+                      <th scope="col" className="px-3 py-3 text-right text-xs font-medium text-gray-500 dark:text-gray-400 uppercase tracking-wider">
                         Actions
                       </th>
                     </tr>
                   </thead>
-                  <tbody className="bg-white dark:bg-gray-800 divide-y divide-gray-200 dark:divide-gray-700">
+                  <tbody className="block xl:table-row-group bg-white dark:bg-gray-800 divide-y divide-gray-200 dark:divide-gray-700">
                     {filteredControls.map((control) => (
-                      <tr key={control.id} className="hover:bg-gray-50 dark:hover:bg-gray-700">
-                        <td className="px-6 py-4 whitespace-nowrap text-sm font-medium text-gray-900 dark:text-white">
+                      <tr key={control.id} className="grid min-w-0 grid-cols-1 gap-2 py-4 [overflow-wrap:anywhere] xl:table-row hover:bg-gray-50 dark:hover:bg-gray-700">
+                        <td className="min-w-0 xl:px-3 xl:py-4 text-sm font-medium text-gray-900 dark:text-white">
                           {control.controlId}
                         </td>
-                        <td className="px-6 py-4 text-sm text-gray-500 dark:text-gray-400">
+                        <td className="min-w-0 xl:px-3 xl:py-4 text-sm text-gray-500 dark:text-gray-400">
                           <div className="font-medium text-gray-900 dark:text-white">{control.title}</div>
-                          <div className="text-sm text-gray-500 dark:text-gray-400 truncate max-w-md">
+                          <div className="text-sm text-gray-500 dark:text-gray-400 max-w-md">
                             {control.description}
                           </div>
                         </td>
-                        <td className="px-6 py-4 whitespace-nowrap">
+                        <td className="min-w-0 xl:px-3 xl:py-4 whitespace-nowrap">
                           <span className={`px-2 inline-flex text-xs leading-5 font-semibold rounded-full ${getStatusColorClass(control.status)}`}>
                             {control.status}
                           </span>
                         </td>
-                        <td className="px-6 py-4 whitespace-nowrap text-sm text-gray-500 dark:text-gray-400">
-                          {formatDate(control.lastTested)}
+                        <td className="min-w-0 xl:px-3 xl:py-4 text-sm text-gray-500 dark:text-gray-400">
+                          <span className="xl:sr-only">Last tested </span>{formatDate(control.lastTested)}
                         </td>
-                        <td className="px-6 py-4 whitespace-nowrap text-right text-sm font-medium">
-                          <a href="#" className="text-amber-700 hover:text-amber-900 dark:text-amber-400 dark:hover:text-amber-300">View Details</a>
+                        <td className="min-w-0 xl:px-3 xl:py-4 text-right text-sm font-medium">
+                          <button type="button" onClick={() => setOpenControlId(control.id)}
+                            aria-label={`View ${control.controlId}`} className="min-h-10 text-amber-700 hover:text-amber-900 dark:text-amber-400 dark:hover:text-amber-300">View Details</button>
                         </td>
                       </tr>
                     ))}
@@ -426,6 +424,17 @@ const CompliancePage: React.FC = () => {
           </div>
         </div>
       </ReportStatus>
+      {openControl && (
+        <Modal isOpen title={openControl.controlId + ' · ' + openControl.title} onClose={() => setOpenControlId(null)}>
+          <p className="text-sm text-content-secondary">{openControl.description}</p>
+          <dl className="space-y-3 text-sm [overflow-wrap:anywhere]">
+            <div><dt className="font-semibold">Status</dt><dd>{openControl.status}</dd></div>
+            <div><dt className="font-semibold">Requirement</dt><dd>{openControl.requirement || 'No requirement recorded'}</dd></div>
+            <div><dt className="font-semibold">Evidence</dt><dd>{openControl.evidence || 'No evidence recorded'}</dd></div>
+            {openControl.remediation && <div><dt className="font-semibold">Remediation</dt><dd>{openControl.remediation}</dd></div>}
+          </dl>
+        </Modal>
+      )}
     </ReportPage>
   );
 };

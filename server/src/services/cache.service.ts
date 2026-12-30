@@ -10,8 +10,12 @@ class CacheService {
   }
 
   private initializeRedis() {
+    // Unit tests must not open a reconnecting socket merely by importing a
+    // service. Integration tests can explicitly opt in with REDIS_TEST_URL.
+    if (process.env.NODE_ENV === 'test' && !process.env.REDIS_TEST_URL) return;
+
     try {
-      const redisUrl = process.env.REDIS_URL || 'redis://localhost:6379';
+      const redisUrl = process.env.REDIS_TEST_URL || process.env.REDIS_URL || 'redis://localhost:6379';
       
       const options: RedisOptions = {
         retryStrategy: (times) => {

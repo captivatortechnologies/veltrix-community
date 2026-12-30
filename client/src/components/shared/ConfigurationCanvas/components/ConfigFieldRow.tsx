@@ -1,7 +1,7 @@
 import React from 'react';
 import { useSortable } from '@dnd-kit/sortable';
 import { CSS } from '@dnd-kit/utilities';
-import { GripVertical, Trash2, HelpCircle, AlertCircle } from 'lucide-react';
+import { GripVertical, Trash2, AlertCircle } from 'lucide-react';
 import { ConfigFieldRowProps } from '../types';
 import { FieldInput } from './FieldInputs';
 
@@ -46,13 +46,17 @@ export const ConfigFieldRow: React.FC<ConfigFieldRowProps> = ({
     transition,
   };
 
+  const labelId = React.useId();
+
   return (
     <div
       ref={setNodeRef}
+      data-canvas-field={field.id}
+      tabIndex={-1}
       style={style}
       className={`
-        group
-        flex items-start gap-3
+        group scroll-mt-32 focus-within:ring-2 focus-within:ring-primary/50
+        grid min-w-0 grid-cols-[auto_minmax(0,1fr)_auto] items-start gap-2 lg:flex lg:gap-3
         p-2
         rounded-md
         hover:bg-gray-50 dark:hover:bg-gray-700/50
@@ -65,9 +69,10 @@ export const ConfigFieldRow: React.FC<ConfigFieldRowProps> = ({
         <button
           {...attributes}
           {...listeners}
+          aria-label={`Move ${field.label}`}
           className="
-            mt-2 p-1
-            opacity-0 group-hover:opacity-100
+            p-1.5 lg:mt-1
+            lg:opacity-0 group-hover:opacity-100 group-focus-within:opacity-100
             cursor-grab active:cursor-grabbing
             hover:bg-gray-200 dark:hover:bg-gray-600
             rounded
@@ -78,37 +83,21 @@ export const ConfigFieldRow: React.FC<ConfigFieldRowProps> = ({
         </button>
       )}
 
-      {/* Label (fixed width, right-aligned) */}
-      <div className="w-48 flex-shrink-0 pt-2 text-right">
-        <label className="text-sm font-medium text-gray-700 dark:text-gray-300">
+      {/* Label */}
+      <div className="col-start-2 row-start-1 min-w-0 pt-1 [overflow-wrap:anywhere] lg:w-40 lg:shrink-0 lg:pt-2">
+        <span id={labelId} className="text-sm font-medium text-gray-700 dark:text-gray-300">
           {field.label}
-          {field.required && (
+          {(field.required || field.validation?.required) && (
             <span className="text-red-500 ml-0.5">*</span>
           )}
-        </label>
+        </span>
 
-        {/* Help tooltip */}
-        {field.helpText && (
-          <div className="relative inline-block ml-1 group/help">
-            <HelpCircle className="w-3.5 h-3.5 inline text-gray-400 cursor-help" />
-            <div className="
-              absolute bottom-full left-1/2 -translate-x-1/2 mb-2
-              hidden group-hover/help:block
-              w-48 p-2
-              text-xs text-left text-white
-              bg-gray-900 dark:bg-gray-700
-              rounded shadow-lg
-              z-10
-            ">
-              {field.helpText}
-              <div className="absolute top-full left-1/2 -translate-x-1/2 -mt-1 border-4 border-transparent border-t-gray-900 dark:border-t-gray-700" />
-            </div>
-          </div>
-        )}
+
       </div>
 
       {/* Input field (flexible width) */}
-      <div className="flex-1">
+      <div className="col-span-full row-start-2 min-w-0 flex-1 [&_input]:min-w-0 [&_select]:max-w-full" role="group" aria-labelledby={labelId} aria-invalid={error ? true : undefined}
+        aria-describedby={[field.helpText && labelId + '-help', error && labelId + '-error'].filter(Boolean).join(' ') || undefined}>
         <FieldInput
           field={field}
           value={field.value}
@@ -117,28 +106,33 @@ export const ConfigFieldRow: React.FC<ConfigFieldRowProps> = ({
           disabled={readOnly || field.disabled}
         />
 
+        {field.helpText && (
+          <p id={labelId + '-help'} className="mt-1.5 text-xs leading-relaxed text-content-secondary [overflow-wrap:anywhere]">{field.helpText}</p>
+        )}
+
         {/* Error message */}
         {error && (
-          <div className="flex items-center gap-1 mt-1 text-xs text-red-600 dark:text-red-400">
+          <div id={labelId + '-error'} className="flex items-center gap-1 mt-1 text-xs text-red-600 dark:text-red-400">
             <AlertCircle className="w-3 h-3" />
             {error}
           </div>
         )}
       </div>
 
-      {/* Delete button */}
-      {!readOnly && (
+      {/* Required fields cannot be removed to bypass validation. */}
+      {!readOnly && !field.required && !field.validation?.required && (
         <button
           onClick={onDelete}
           className="
-            mt-2 p-1
-            opacity-0 group-hover:opacity-100
+            p-1.5 lg:mt-1
+            lg:opacity-0 group-hover:opacity-100 group-focus-within:opacity-100
             text-gray-400 hover:text-red-500
             hover:bg-gray-200 dark:hover:bg-gray-600
             rounded
             transition-opacity
           "
           title="Delete field"
+          aria-label={`Delete ${field.label}`}
         >
           <Trash2 className="w-4 h-4" />
         </button>

@@ -3,7 +3,7 @@
  * Displays a chronological list of version entries (like git log)
  */
 
-import { memo, useState, useCallback } from 'react';
+import { memo, useState } from 'react';
 import { History, GitCompare, Loader2 } from 'lucide-react';
 import type { VersionTimelineProps, VersionEntry } from '../types';
 import { VersionTimelineItem } from './VersionTimelineItem';
@@ -40,19 +40,9 @@ function VersionTimelineComponent({
   const [compareSelection, setCompareSelection] = useState<VersionEntry[]>([]);
   // Multi-select is available when a multi-compare handler is wired; otherwise
   // fall back to the legacy exactly-two pairwise compare.
-  const compareEnabled = Boolean(onCompareMulti || onCompare);
+  const comparableEntries = entries.filter(isConfigurationChange);
+  const compareEnabled = Boolean(onCompareMulti || onCompare) && (isCompareMode || comparableEntries.length >= 2);
   const maxSelectable = onCompareMulti ? MAX_COMPARE : 2;
-
-  const handleEntryClick = useCallback(
-    (entry: VersionEntry) => {
-      if (isCompareMode) {
-        handleCompareSelect(entry);
-      } else {
-        onEntryClick?.(entry);
-      }
-    },
-    [isCompareMode, onEntryClick]
-  );
 
   const handleCompareSelect = (entry: VersionEntry) => {
     setCompareSelection((prev) => {
@@ -66,6 +56,11 @@ function VersionTimelineComponent({
       }
       return [...prev, entry];
     });
+  };
+
+  const handleEntryClick = (entry: VersionEntry) => {
+    if (isCompareMode) handleCompareSelect(entry);
+    else onEntryClick?.(entry);
   };
 
   const handleCompare = () => {
@@ -99,12 +94,12 @@ function VersionTimelineComponent({
 
   // In compare mode only real configuration-change versions are shown/selectable;
   // the full audit timeline (submit/approve/deploy/…) still shows otherwise.
-  const displayEntries = isCompareMode ? entries.filter(isConfigurationChange) : entries;
+  const displayEntries = isCompareMode ? comparableEntries : entries;
 
   return (
     <div className={`bg-white dark:bg-gray-900 rounded-lg border border-gray-200 dark:border-gray-700 ${className}`}>
       {/* Header */}
-      <div className="flex items-center justify-between px-4 py-3 bg-gray-50 dark:bg-gray-800 border-b border-gray-200 dark:border-gray-700">
+      <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-3 bg-gray-50 dark:bg-gray-800 border-b border-gray-200 dark:border-gray-700">
         <div className="flex items-center gap-2">
           <History className="h-5 w-5 text-gray-600 dark:text-gray-400" />
           <h3 className="font-medium text-gray-900 dark:text-gray-100">
@@ -115,7 +110,7 @@ function VersionTimelineComponent({
           </span>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           {/* Compare mode controls */}
           {compareEnabled && (
             <>

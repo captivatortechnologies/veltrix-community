@@ -1,0 +1,40 @@
+.drift-comparison {
+  container-type: inline-size;
+  overflow-wrap: anywhere;
+}
+
+/* A configuration drawer can be narrow even on wide screens. */
+@container (max-width: 35rem) {
+  .drift-comparison table,
+  .drift-comparison tbody,
+  .drift-comparison tr {
+    display: block;
+  }
+
+  .drift-comparison thead {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+
+  .drift-comparison tbody tr {
+    padding-block: 0.5rem;
+  }
+
+  .drift-comparison td {
+    display: grid;
+    grid-template-columns: minmax(0, 5rem) minmax(0, 1fr);
+    gap: 0.5rem;
+    padding: 0.25rem 0;
+    max-width: none;
+  }
+
+  .drift-comparison td::before {
+    content: attr(data-label);
+    font-family: var(--font-sans, system-ui);
+    color: var(--color-content-secondary, currentColor);
+    font-weight: 500;
+  }
+}

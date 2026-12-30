@@ -1,3 +1,6 @@
+import prisma from '../../db'
+import { reviewPeople, unreadMentions } from './review-mentions'
+import { publicIdFields, normalizeCanvasTarget, checkCanvasTarget } from './configuration-canvas.target';
 import { FastifyInstance } from 'fastify';
 import { configurationCanvasController } from './configuration-canvas.controller';
 import { hasPermission } from '../../middlewares/authMiddleware';
@@ -58,9 +61,15 @@ const canvasSchema = {
     id: { type: 'string', format: 'uuid' },
     name: { type: 'string' },
     description: { type: 'string' },
+    appId: { type: 'string' },
+    configTypeId: { type: 'string' },
     toolType: { type: 'string' },
     entityType: { type: 'string' },
     status: { type: 'string', enum: ['DRAFT', 'VALIDATION_PENDING', 'VALIDATION_FAILED', 'PENDING_APPROVAL', 'APPROVED', 'DEPLOYMENT_QUEUED', 'DEPLOYING', 'DEPLOYMENT_PAUSED', 'DEPLOYED', 'DEPLOYMENT_FAILED', 'ROLLED_BACK', 'ARCHIVED', 'CHANGES_REQUESTED'] },
+    approvalSummary: {
+      type: 'object',
+      properties: { approved: { type: 'integer' }, total: { type: 'integer' } },
+    },
     lastDeployError: { type: ['string', 'null'] },
     version: { type: 'integer' },
     customerId: { type: 'string', format: 'uuid' },
@@ -109,10 +118,12 @@ const canvasSchema = {
 
 const createCanvasSchema = {
   type: 'object',
-  required: ['name', 'toolType', 'entityType'],
+  required: ['name'],
+  anyOf: [{ required: ['appId', 'configTypeId'] }, { required: ['toolType', 'entityType'] }],
   properties: {
     name: { type: 'string', minLength: 1, maxLength: 255 },
     description: { type: 'string' },
+    ...publicIdFields,
     toolType: { type: 'string', minLength: 1 },
     entityType: { type: 'string', minLength: 1 },
     sections: { type: 'array', items: canvasSectionSchema },
@@ -142,6 +153,10 @@ const idParamsSchema = {
 const listQuerySchema = {
   type: 'object',
   properties: {
+    search: { type: 'string', maxLength: 120 },
+    environmentId: { type: 'string', format: 'uuid' },
+    mine: { type: 'boolean' },
+    ...publicIdFields,
     toolType: { type: 'string' },
     entityType: { type: 'string' },
     status: { type: 'string', enum: ['DRAFT', 'VALIDATION_PENDING', 'VALIDATION_FAILED', 'PENDING_APPROVAL', 'APPROVED', 'DEPLOYMENT_QUEUED', 'DEPLOYING', 'DEPLOYMENT_PAUSED', 'DEPLOYED', 'DEPLOYMENT_FAILED', 'ROLLED_BACK', 'ARCHIVED', 'CHANGES_REQUESTED'] },
@@ -245,6 +260,7 @@ export async function configurationCanvasRoutes(fastify: FastifyInstance) {
   // app-config-template.route.ts precedent, which is also single-record.
   // @ts-ignore - Suppressing TypeScript errors for middleware type compatibility
   fastify.get('/', {
+    preValidation: normalizeCanvasTarget,
     preHandler: [verifyAuthOrApiKey, hasPermission('configuration-canvas', 'read')],
     schema: {
       tags: ['configuration-canvas'],
@@ -300,11 +316,12 @@ export async function configurationCanvasRoutes(fastify: FastifyInstance) {
   // Create a new configuration canvas
   // @ts-ignore
   fastify.post('/', {
-    preHandler: [verifyAuthOrApiKey, ensureCanvasCreatePermission],
+    preValidation: normalizeCanvasTarget,
+    preHandler: [verifyAuthOrApiKey, ensureCanvasCreatePermission, checkCanvasTarget],
     schema: {
       tags: ['configuration-canvas'],
       summary: 'Create configuration canvas',
-      description: 'Creates a new configuration canvas',
+      description: 'Create a draft using appId and configTypeId from GET /api/apps/{appId}. Legacy toolType and entityType are supported.',
       body: createCanvasSchema,
       security: [{ bearerAuth: [] }],
       response: {
@@ -417,6 +434,9 @@ export async function configurationCanvasRoutes(fastify: FastifyInstance) {
               canvasId: { type: 'string', format: 'uuid' },
               version: { type: 'integer' },
               action: { type: 'string' },
+              hasSections: { type: 'boolean' },
+              submitted: { type: 'boolean' },
+              independentReview: { type: 'boolean' },
               snapshot: { type: 'object' },
               comment: { type: 'string' },
               createdAt: { type: 'string', format: 'date-time' },
@@ -636,6 +656,7 @@ export async function configurationCanvasRoutes(fastify: FastifyInstance) {
         type: 'object',
         required: ['approverIds'],
         properties: {
+          independentReview: { type: 'boolean' },
           approverIds: {
             type: 'array',
             items: { type: 'string', format: 'uuid' },
@@ -850,6 +871,30 @@ export async function configurationCanvasRoutes(fastify: FastifyInstance) {
       commentId: { type: 'string', format: 'uuid', description: 'Comment ID' }
     }
   };
+
+  fastify.get<{ Params: { id: string } }>('/:id/mention-people', {
+    preHandler: [verifyAuthOrApiKey, ensureCanvasPermission('write')],
+  }, async (request, reply) => {
+    if (!request.user?.customerId) return reply.code(401).send()
+    return reviewPeople(request.user.customerId)
+  })
+
+  fastify.get('/mentions/unread', { preHandler: [verifyAuthOrApiKey] }, async (request, reply) => {
+    if (!request.user?.customerId || !request.user.id) return reply.code(401).send()
+    return unreadMentions(request.user.customerId, request.user.id)
+  })
+
+  fastify.post<{ Params: { commentId: string } }>('/mentions/:commentId/read', {
+    preHandler: [verifyAuthOrApiKey],
+  }, async (request, reply) => {
+    if (!request.user?.customerId || !request.user.id) return reply.code(401).send()
+    await prisma.reviewMention.updateMany({
+      where: { userId: request.user.id, commentId: request.params.commentId, readAt: null,
+        comment: { canvas: { customerId: request.user.customerId } } },
+      data: { readAt: new Date() },
+    })
+    return reply.code(204).send()
+  })
 
   // Get threaded review comments for a canvas
   // @ts-ignore

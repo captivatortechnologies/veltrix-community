@@ -61,6 +61,7 @@ describe('AppsIntegrationsCard', () => {
     vi.mocked(appService.listApps).mockResolvedValue([
       app({ appId: 'splunk-enterprise', name: 'Splunk Enterprise', enabled: true }),
       app({ appId: 'splunk-cloud', name: 'Splunk Cloud Platform', enabled: false, installed: true }),
+      app({ appId: 'available', name: 'Marketplace only', enabled: false, installed: false }),
     ])
     renderCard()
 
@@ -68,6 +69,7 @@ describe('AppsIntegrationsCard', () => {
       expect(screen.getByText('1')).toBeInTheDocument()
     })
     expect(screen.getByText(/of 2 apps enabled/)).toBeInTheDocument()
+    expect(screen.getByRole('link', { name: 'Review 1 disabled app' })).toHaveAttribute('href', '/apps?state=disabled')
     // The per-app list was moved to the Apps page — the dashboard card no longer lists apps.
     expect(screen.queryByText('Splunk Enterprise')).not.toBeInTheDocument()
     expect(screen.queryByText('Splunk Cloud Platform')).not.toBeInTheDocument()

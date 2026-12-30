@@ -55,7 +55,7 @@ interface FilterDropdownProps {
 
 const FilterDropdown: React.FC<FilterDropdownProps> = ({ filter, onRemove }) => (
   <div className="flex items-center gap-1">
-    <div className="w-40">
+    <div className={filter.label.length > 15 ? 'w-48' : 'w-40'}>
       <Select
         aria-label={filter.label}
         placeholder={filter.label}

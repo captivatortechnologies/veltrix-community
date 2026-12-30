@@ -230,6 +230,26 @@ export const MultiSelect: React.FC<MultiSelectProps> = ({
     }
   };
 
+  const handlePanelKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
+    if (event.key === 'Escape') {
+      event.preventDefault();
+      event.stopPropagation();
+      closeList();
+      return;
+    }
+    const options = Array.from(event.currentTarget.querySelectorAll<HTMLElement>('[role="option"]:not([aria-disabled="true"])'));
+    if (!options.length) return;
+    const index = options.indexOf(event.target as HTMLElement);
+    if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+      event.preventDefault();
+      const next = event.key === 'ArrowDown' ? (index + 1) % options.length : (index <= 0 ? options.length : index) - 1;
+      options[next].focus();
+    } else if (index >= 0 && (event.key === 'Enter' || event.key === ' ')) {
+      event.preventDefault();
+      options[index].click();
+    }
+  };
+
   const shownChips = selected.slice(0, maxTagCount);
   const overflowCount = selected.length - shownChips.length;
 
@@ -309,6 +329,7 @@ export const MultiSelect: React.FC<MultiSelectProps> = ({
       {isOpen && menuPos && createPortal(
         <div
           ref={panelRef}
+          onKeyDown={handlePanelKeyDown}
           style={{
             position: 'fixed',
             top: menuPos.top,
@@ -370,12 +391,14 @@ export const MultiSelect: React.FC<MultiSelectProps> = ({
                 <li
                   key={option.value}
                   role="option"
+                  tabIndex={-1}
+                  onMouseDown={event => event.preventDefault()}
                   aria-selected={isSelected}
                   aria-disabled={option.disabled || undefined}
                   onClick={() => toggleValue(option.value)}
                   className={`
                     flex items-center gap-2 px-3 py-2 text-sm
-                    ${option.disabled ? 'cursor-not-allowed text-content-disabled' : 'cursor-pointer text-content-primary hover:bg-primary-subtle'}
+                    ${option.disabled ? 'cursor-not-allowed text-content-disabled' : 'cursor-pointer text-content-primary hover:bg-primary-subtle focus-visible:bg-primary-subtle focus-visible:outline-primary'}
                   `}
                 >
                   <span

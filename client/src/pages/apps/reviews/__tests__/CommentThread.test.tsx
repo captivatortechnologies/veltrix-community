@@ -49,6 +49,31 @@ beforeEach(() => {
 })
 
 describe('CommentThread', () => {
+  it('distinguishes an unavailable discussion from an empty one', async () => {
+    api.getComments.mockRejectedValueOnce(new Error('Unavailable'))
+    renderThread()
+    const retry = await screen.findByRole('button', { name: 'Retry comments' })
+    expect(screen.queryByText(/No comments yet/i)).not.toBeInTheDocument()
+    await userEvent.click(retry)
+    expect(await screen.findByText(/No comments yet/i)).toBeInTheDocument()
+  })
+
+  it('keeps a failed reply available for editing and retry', async () => {
+    api.getComments.mockResolvedValueOnce([{
+      id: 'c1', userId: 'user-2', body: 'Please check', replies: [], resolved: false,
+      user: { id: 'user-2', name: 'Bob' }, createdAt: '2026-12-28T00:00:00Z',
+    }])
+    api.addComment.mockRejectedValueOnce(new Error('Unavailable'))
+    renderThread()
+    await userEvent.click(await screen.findByRole('button', { name: 'Reply' }))
+    const input = screen.getByRole('textbox', { name: 'Reply' })
+    await userEvent.type(input, 'Check storage')
+    await userEvent.click(screen.getAllByRole('button', { name: 'Reply' })[1])
+    expect(api.addComment).toHaveBeenCalledOnce()
+    expect(input).toHaveValue('Check storage')
+    expect(input).toBeEnabled()
+  })
+
   it('renders existing threads with nested replies', async () => {
     api.getComments.mockResolvedValue([
       {

@@ -1,6 +1,13 @@
+import { Copilot } from '@/features/copilot/Copilot'
+import { RemovedGroupDrift } from './RemovedGroupDrift'
+import { usePermissions } from '@/hooks/usePermissions'
 import React, { useEffect, useState } from 'react'
 import { CheckCircle2, Edit2, Copy, Rocket, RotateCcw, Trash2, GitPullRequest, Send, Loader2, Ticket, Check, Eye, EyeOff } from 'lucide-react'
 import { Modal } from '@/components/shared/Modal/Modal'
+import { ApprovalOverview } from './ApprovalOverview'
+import { ConfigurationActivity } from './ConfigurationActivity'
+import { ConfigurationPanels } from './ConfigurationPanels'
+import { DeploymentHistory } from './DeploymentHistory'
 import { Tabs, type TabItem } from '@/components/shared/Tabs'
 import {
   configurationCanvasApi,
@@ -16,40 +23,30 @@ import { TicketLinkPanel } from '@/components/apps/TicketLinkPanel'
 import { ConfigDriftPanel } from '@/components/apps/ConfigDriftPanel'
 import { useConfigDrift } from './useConfigDrift'
 
-/** Render any field value as a readable string for the details view. */
-function formatValue(v: unknown): string {
-  if (v === null || v === undefined || v === '') return '—'
-  if (Array.isArray(v)) return v.length ? v.map((x) => String(x)).join(', ') : '—'
-  if (typeof v === 'boolean') return v ? 'Yes' : 'No'
-  if (typeof v === 'object') {
-    try {
-      return JSON.stringify(v)
-    } catch {
-      return String(v)
-    }
-  }
-  return String(v)
-}
+import { ConfigurationFields } from './ConfigurationFields'
 
 /** Copy-to-clipboard button with transient "copied" feedback. */
 const CopyButton: React.FC<{ value: string; label?: string }> = ({ value, label }) => {
   const [copied, setCopied] = useState(false)
+  const [failed, setFailed] = useState(false)
   return (
     <button
       type="button"
       onClick={async () => {
         try {
+          setFailed(false)
           await navigator.clipboard.writeText(value)
           setCopied(true)
           setTimeout(() => setCopied(false), 1500)
         } catch {
-          /* clipboard unavailable — no-op */
+          setFailed(true)
         }
       }}
       title={copied ? 'Copied' : `Copy ${label ?? 'value'}`}
       aria-label={copied ? 'Copied' : `Copy ${label ?? 'value'}`}
       className="rounded p-1 text-gray-400 hover:bg-gray-100 hover:text-gray-700 dark:hover:bg-gray-700 dark:hover:text-gray-200"
     >
+      {failed && <span role="alert" className="text-xs text-danger">Could not copy</span>}
       {copied ? <Check className="h-3.5 w-3.5 text-green-600" /> : <Copy className="h-3.5 w-3.5" />}
     </button>
   )
@@ -61,9 +58,9 @@ const ResourceFieldRow: React.FC<{ field: DeployedResourceField }> = ({ field })
   const isSecret = Boolean(field.secret)
   const shown = isSecret && !revealed ? '•'.repeat(Math.min(field.value.length || 12, 24)) : field.value
   return (
-    <div className="grid grid-cols-3 gap-3 px-4 py-2">
+    <div className="grid gap-1 px-4 py-2 sm:grid-cols-3 sm:gap-3">
       <dt className="text-sm text-gray-500 dark:text-gray-400">{field.label}</dt>
-      <dd className="col-span-2 flex items-center gap-2">
+      <dd className="flex min-w-0 flex-wrap items-center gap-2 sm:col-span-2">
         <span
           className={`break-all text-sm ${isSecret ? 'font-mono' : ''} text-gray-900 dark:text-white`}
         >
@@ -135,7 +132,7 @@ export interface ConfigDetailsModalProps {
   onDuplicate?: (c: ConfigurationCanvasListItem) => void
   onDeploy?: (c: ConfigurationCanvasListItem) => void
   /** Roll a deployed configuration back to its previous state (shown for deployed configs). */
-  onRollback?: (c: ConfigurationCanvasListItem) => void
+  onRollback?: (c: ConfigurationCanvasListItem, preferred?: string) => void
   onDelete?: (c: ConfigurationCanvasListItem) => void
   onReviews?: (c: ConfigurationCanvasListItem) => void
   onSubmitApproval?: (c: ConfigurationCanvasListItem) => void
@@ -145,7 +142,7 @@ export interface ConfigDetailsModalProps {
 }
 
 const BTN =
-  'inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-sm font-medium disabled:opacity-40 disabled:cursor-not-allowed'
+  'inline-flex max-sm:min-h-10 items-center gap-1.5 rounded-md px-3 py-1.5 text-sm font-medium disabled:opacity-40 disabled:cursor-not-allowed'
 const GHOST =
   'border border-gray-300 text-gray-700 hover:bg-gray-50 dark:border-gray-600 dark:text-gray-200 dark:hover:bg-gray-700'
 
@@ -169,20 +166,25 @@ export const ConfigDetailsModal: React.FC<ConfigDetailsModalProps> = ({
   onLinkTicket,
   deployBlockedReason,
 }) => {
+  const [expandedActions, setExpandedActions] = useState(false)
+  const [attempt, setAttempt] = useState(0)
   const [detail, setDetail] = useState<ConfigurationCanvas | null>(null)
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState<string | null>(null)
 
   // Configuration Drift for this canvas — fetched independently of the section
   // detail above so the Drift tab has its own loading/error state.
+  const { hasPermission } = usePermissions()
   const drift = useConfigDrift(config?.id)
 
   useEffect(() => {
+    setExpandedActions(false)
     if (!config) {
       setDetail(null)
       return
     }
     let cancelled = false
+    setDetail(null)
     setLoading(true)
     setError(null)
     configurationCanvasApi
@@ -199,7 +201,7 @@ export const ConfigDetailsModal: React.FC<ConfigDetailsModalProps> = ({
     return () => {
       cancelled = true
     }
-  }, [config])
+  }, [config, attempt])
 
   if (!config) return null
 
@@ -212,6 +214,22 @@ export const ConfigDetailsModal: React.FC<ConfigDetailsModalProps> = ({
 
   const driftTabLabel = drift.unresolved.length > 0 ? `Drift (${drift.unresolved.length})` : 'Drift'
 
+  const driftPanel = (
+    <ConfigDriftPanel
+      records={drift.records}
+      lastDriftCheckAt={drift.lastDriftCheckAt}
+      canWrite={hasPermission('configuration-canvas', 'write')}
+      unresolved={drift.unresolved}
+      loading={drift.loading}
+      error={drift.error}
+      checking={drift.checking}
+      busy={drift.busy}
+      onCheckNow={drift.checkNow}
+      onCorrect={drift.correct}
+      onAcknowledge={drift.acknowledge}
+    />
+  )
+
   const tabs: TabItem[] = [
     {
       key: 'details',
@@ -222,36 +240,13 @@ export const ConfigDetailsModal: React.FC<ConfigDetailsModalProps> = ({
           <span className="ml-2">Loading…</span>
         </div>
       ) : error ? (
-        <div className="py-6 text-sm text-red-600 dark:text-red-400">{error}</div>
+        <div role="alert" className="py-6 text-sm text-danger">{error} <button type="button" className="min-h-10 underline" onClick={() => setAttempt(n => n + 1)}>Retry</button></div>
       ) : detail ? (
         <div className="space-y-5">
           {config.description && (
             <p className="text-sm text-gray-600 dark:text-gray-300">{config.description}</p>
           )}
-          {(detail.sections ?? []).length === 0 ? (
-            <p className="text-sm text-gray-500 dark:text-gray-400">This configuration has no sections.</p>
-          ) : (
-            (detail.sections ?? []).map((section) => (
-              <div
-                key={section.id ?? section.name}
-                className="rounded-lg border border-gray-200 dark:border-gray-700"
-              >
-                <div className="border-b border-gray-200 bg-gray-50 px-4 py-2 text-sm font-semibold text-gray-800 dark:border-gray-700 dark:bg-gray-800 dark:text-gray-100">
-                  {section.name}
-                </div>
-                <dl className="divide-y divide-gray-100 dark:divide-gray-800">
-                  {(section.fields ?? []).map((f) => (
-                    <div key={f.key} className="grid grid-cols-3 gap-3 px-4 py-2">
-                      <dt className="text-sm text-gray-500 dark:text-gray-400">{f.label || f.key}</dt>
-                      <dd className="col-span-2 break-words text-sm text-gray-900 dark:text-white">
-                        {formatValue(f.value)}
-                      </dd>
-                    </div>
-                  ))}
-                </dl>
-              </div>
-            ))
-          )}
+          <ConfigurationFields config={config} detail={detail} />
 
           <DeployedResourcesSection canvasId={config.id} />
 
@@ -278,20 +273,34 @@ export const ConfigDetailsModal: React.FC<ConfigDetailsModalProps> = ({
       ) : null,
     },
     {
+      key: 'approvals',
+      label: 'Approvals',
+      content: <ApprovalOverview canvasId={config.id}
+        onReview={onReviews ? act(onReviews) : undefined}
+        onRequest={onSubmitApproval ? act(onSubmitApproval) : undefined} />,
+    },
+    {
+      key: 'deployments',
+      label: 'Deployments',
+      content: <DeploymentHistory canvasId={config.id}
+        onReview={onRollback && ['DEPLOYED', 'DEPLOYMENT_FAILED'].includes(config.status)
+          ? id => { onClose(); onRollback?.(config, id) } : undefined} />,
+    },
+    {
+      key: 'activity',
+      label: 'Activity',
+      content: <ConfigurationActivity key={config.id} id={config.id} drift={drift.records} driftError={!!drift.error} />,
+    },
+    {
       key: 'drift',
       label: driftTabLabel,
       content: (
-        <ConfigDriftPanel
-          records={drift.records}
-          unresolved={drift.unresolved}
-          loading={drift.loading}
-          error={drift.error}
-          checking={drift.checking}
-          busy={drift.busy}
-          onCheckNow={drift.checkNow}
-          onCorrect={drift.correct}
-          onAcknowledge={drift.acknowledge}
-        />
+        config.status === 'ROLLED_BACK' && config.toolType === 'okta-identity' && config.entityType === 'groups' ? (
+          <RemovedGroupDrift id={config.id} records={drift.records} refresh={drift.refresh}
+            canWrite={hasPermission('configuration-canvas', 'write')}>
+            {driftPanel}
+          </RemovedGroupDrift>
+        ) : driftPanel
       ),
     },
   ]
@@ -303,75 +312,89 @@ export const ConfigDetailsModal: React.FC<ConfigDetailsModalProps> = ({
       title={config.name}
       subtitle={
         <span className="text-xs text-gray-500 dark:text-gray-400">
-          Status: {config.status} · v{config.version} · Updated{' '}
+          <Copilot id={config.id} title={config.name} />
+          <span className="mr-1 inline-block rounded-full bg-surface px-2 py-1 font-medium capitalize text-content-primary">{config.status.toLowerCase().replace(/_/g, ' ')}</span> v{config.version} · Updated{' '}
           {new Date(config.updatedAt).toLocaleString()}
         </span>
       }
-      size="lg"
+      size="xl"
+      className="configuration-dialog flex flex-col [overflow-wrap:anywhere] max-sm:[&>div]:px-3"
       footer={
-        <div className="flex flex-wrap items-center gap-2">
-          {onValidate && (
-            <button onClick={act(onValidate)} className={`${BTN} ${GHOST}`}>
-              <CheckCircle2 className="h-4 w-4" /> Validate
+        <div className="flex w-full flex-wrap items-center gap-2">
+          <div className="flex w-full justify-end gap-2 sm:hidden">
+            {onEdit && (
+              <button type="button" onClick={act(onEdit)} className={`${BTN} ${GHOST}`}>
+                <Edit2 className="h-4 w-4" /> Edit
+              </button>
+            )}
+            <button type="button" aria-expanded={expandedActions} aria-controls="configuration-actions"
+              className={`${BTN} ${GHOST}`} onClick={() => setExpandedActions(value => !value)}>
+              {expandedActions ? 'Hide actions' : 'More actions'}
             </button>
-          )}
-          {onEdit && (
-            <button onClick={act(onEdit)} className={`${BTN} ${GHOST}`}>
-              <Edit2 className="h-4 w-4" /> Edit
-            </button>
-          )}
-          {onDuplicate && (
-            <button onClick={act(onDuplicate)} className={`${BTN} ${GHOST}`}>
-              <Copy className="h-4 w-4" /> Duplicate
-            </button>
-          )}
-          {onReviews && (
-            <button onClick={act(onReviews)} className={`${BTN} ${GHOST}`}>
-              <GitPullRequest className="h-4 w-4" /> Reviews
-            </button>
-          )}
-          {onLinkTicket && (
-            <button onClick={act(onLinkTicket)} className={`${BTN} ${GHOST}`}>
-              <Ticket className="h-4 w-4" /> Tickets
-            </button>
-          )}
-          {onSubmitApproval && config.status === 'DRAFT' && (
-            <button
-              onClick={act(onSubmitApproval)}
-              className={`${BTN} border border-amber-300 text-amber-700 hover:bg-amber-50 dark:border-amber-700 dark:text-amber-300`}
-            >
-              <Send className="h-4 w-4" /> Submit for approval
-            </button>
-          )}
-          {onDeploy && (
-            <button
-              onClick={act(onDeploy)}
-              disabled={!!blocked}
-              title={blocked ?? 'Deploy'}
-              className={`${BTN} bg-indigo-600 text-white hover:bg-indigo-700`}
-            >
-              <Rocket className="h-4 w-4" /> Deploy
-            </button>
-          )}
-          {onRollback && ['DEPLOYED', 'DEPLOYMENT_FAILED'].includes(config.status) && (
-            <button
-              onClick={act(onRollback)}
-              title="Roll back to the previous deployed configuration"
-              className={`${BTN} border border-orange-300 text-orange-700 hover:bg-orange-50 dark:border-orange-600 dark:text-orange-300 dark:hover:bg-orange-900/20`}
-            >
-              <RotateCcw className="h-4 w-4" /> Roll back
-            </button>
-          )}
-          {onDelete && (
-            <button
-              onClick={act(onDelete)}
-              disabled={config.status !== 'DRAFT'}
-              title={config.status === 'DRAFT' ? 'Delete' : 'Only drafts can be deleted'}
-              className={`${BTN} border border-red-300 text-red-700 hover:bg-red-50 dark:border-red-700 dark:text-red-300`}
-            >
-              <Trash2 className="h-4 w-4" /> Delete
-            </button>
-          )}
+          </div>
+          <div id="configuration-actions" className={`${expandedActions ? 'flex' : 'hidden'} max-h-[28dvh] flex-wrap items-center gap-2 overflow-y-auto sm:flex sm:max-h-[23dvh]`}>
+            {onValidate && (
+              <button onClick={act(onValidate)} className={`${BTN} ${GHOST}`}>
+                <CheckCircle2 className="h-4 w-4" /> Validate
+              </button>
+            )}
+            {onEdit && (
+              <button onClick={act(onEdit)} className={`max-sm:hidden ${BTN} ${GHOST}`}>
+                <Edit2 className="h-4 w-4" /> Edit
+              </button>
+            )}
+            {onDuplicate && (
+              <button onClick={act(onDuplicate)} className={`${BTN} ${GHOST}`}>
+                <Copy className="h-4 w-4" /> Duplicate
+              </button>
+            )}
+            {onReviews && (
+              <button onClick={act(onReviews)} className={`${BTN} ${GHOST}`}>
+                <GitPullRequest className="h-4 w-4" /> Reviews
+              </button>
+            )}
+            {onLinkTicket && (
+              <button onClick={act(onLinkTicket)} className={`${BTN} ${GHOST}`}>
+                <Ticket className="h-4 w-4" /> Tickets
+              </button>
+            )}
+            {onSubmitApproval && config.status === 'DRAFT' && (
+              <button
+                onClick={act(onSubmitApproval)}
+                className={`${BTN} border border-amber-300 text-amber-700 hover:bg-amber-50 dark:border-amber-700 dark:text-amber-300`}
+              >
+                <Send className="h-4 w-4" /> Submit for approval
+              </button>
+            )}
+            {onDeploy && ['APPROVED', 'DEPLOYMENT_FAILED', 'ROLLED_BACK'].includes(config.status) && (
+              <button
+                onClick={act(onDeploy)}
+                disabled={!!blocked}
+                title={blocked ?? 'Deploy'}
+                className={`${BTN} bg-indigo-600 text-white hover:bg-indigo-700`}
+              >
+                <Rocket className="h-4 w-4" /> Deploy
+              </button>
+            )}
+            {onRollback && ['DEPLOYED', 'DEPLOYMENT_FAILED'].includes(config.status) && (
+              <button
+                onClick={act(onRollback)}
+                title="Review rollback options"
+                className={`${BTN} border border-orange-300 text-orange-700 hover:bg-orange-50 dark:border-orange-600 dark:text-orange-300 dark:hover:bg-orange-900/20`}
+              >
+                <RotateCcw className="h-4 w-4" /> Roll back
+              </button>
+            )}
+            {onDelete && config.status === 'DRAFT' && (
+              <button
+                onClick={act(onDelete)}
+                title="Delete"
+                className={`${BTN} border border-red-300 text-red-700 hover:bg-red-50 dark:border-red-700 dark:text-red-300`}
+              >
+                <Trash2 className="h-4 w-4" /> Delete
+              </button>
+            )}
+          </div>
         </div>
       }
     >
@@ -386,7 +409,9 @@ export const ConfigDetailsModal: React.FC<ConfigDetailsModalProps> = ({
             </p>
           </div>
         )}
-      <Tabs tabs={tabs} />
+      <ConfigurationPanels key={config.id}>
+        <Tabs tabs={tabs} className="[&_[role=tablist]]:bg-surface-overlay [&_[role=tablist]]:flex-wrap max-sm:[&_[role=tab]]:px-2 max-sm:[&_[role=tabpanel]]:px-0" />
+      </ConfigurationPanels>
     </Modal>
   )
 }

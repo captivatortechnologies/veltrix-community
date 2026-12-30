@@ -42,6 +42,8 @@ export interface IdentityBroker {
 }
 
 export interface PipelineContext {
+  /** This target's latest deploy result during health checks or subsequent canary stages. */
+  currentRollbackData?: unknown
   appId: string
   customerId: string
   configTypeId: string
@@ -299,6 +301,8 @@ export interface ValidateJobData {
 }
 
 export interface DeployJobData {
+  planRecovery?: boolean
+  recoveryLogId?: string
   deploymentId: string
   canvasId: string
   historyId: string
@@ -326,6 +330,7 @@ export interface DriftDetectJobData {
 }
 
 export interface RollbackJobData {
+  automatic?: boolean
   deploymentId: string
   reason: string
   triggeredById: string

@@ -258,7 +258,8 @@ const AppSettingsDialog: React.FC<AppSettingsDialogProps> = ({
 
   const [settings, setSettings] = useState<AppSettingValue[]>([])
   const [formValues, setFormValues] = useState<FormValues>({})
-  const [isFetching, setIsFetching] = useState(false)
+  // Avoid mounting the drift control before the initial settings request starts.
+  const [isFetching, setIsFetching] = useState(true)
   const [isSaving, setIsSaving] = useState(false)
   const [fetchError, setFetchError] = useState<string | null>(null)
   const [saveError, setSaveError] = useState<string | null>(null)
@@ -283,6 +284,8 @@ const AppSettingsDialog: React.FC<AppSettingsDialogProps> = ({
 
     try {
       const { settings: fetched } = await appService.getAppSettings(id)
+      if (appIdRef.current !== id) return
+      if (!Array.isArray(fetched)) throw new Error('Could not read app settings.')
       setSettings(fetched)
       const initial: FormValues = {}
       for (const s of fetched) {
@@ -290,9 +293,10 @@ const AppSettingsDialog: React.FC<AppSettingsDialogProps> = ({
       }
       setFormValues(initial)
     } catch (err) {
+      if (appIdRef.current !== id) return
       setFetchError(err instanceof Error ? err.message : 'Failed to load settings.')
     } finally {
-      setIsFetching(false)
+      if (appIdRef.current === id) setIsFetching(false)
     }
   }, [])
 
@@ -460,7 +464,10 @@ const AppSettingsDialog: React.FC<AppSettingsDialogProps> = ({
                 className="w-4 h-4 mt-0.5 flex-shrink-0 text-red-500 dark:text-red-400"
                 aria-hidden="true"
               />
-              <p className="text-sm text-red-700 dark:text-red-300">{fetchError}</p>
+              <div className="text-sm">
+              <p>{fetchError}</p>
+              <button type="button" className="mt-1 min-h-10 font-medium underline" onClick={() => void fetchSettings(appId)}>Retry</button>
+            </div>
             </div>
           )}
 

@@ -58,6 +58,68 @@ export async function sandboxRoutes(fastify: FastifyInstance) {
   const readAuth = requireSandboxAuth('sandbox:read')
   const writeAuth = requireSandboxAuth('sandbox:write')
 
+  fastify.get('/collector-runtime', {
+    preHandler: readAuth,
+    schema: {
+      tags: ['sandboxes'],
+      summary: 'RabbitMQ confirmations and isolated development feed checks',
+      response: {
+        200: {
+          type: 'object',
+          properties: {
+            broker: {
+              type: 'object',
+              properties: { state: { type: 'string' }, at: { type: 'string', nullable: true } },
+              required: ['state', 'at'],
+            },
+            readiness: {
+              type: 'array',
+              items: {
+                type: 'object',
+                properties: {
+                  key: { type: 'string' }, state: { type: 'string' },
+                  targets: { type: 'integer' }, profiles: { type: 'integer' },
+                },
+                required: ['key', 'state', 'targets', 'profiles'],
+              },
+            },
+            lab: {
+              type: 'array',
+              items: {
+                type: 'object',
+                properties: { key: { type: 'string' }, state: { type: 'string' }, at: { type: 'string' } },
+                required: ['key', 'state', 'at'],
+              },
+            },
+          },
+          required: ['broker', 'lab'],
+        },
+        401: errorSchema, 403: errorSchema, 404: errorSchema,
+      },
+    },
+    handler: sandboxController.collectorRuntime,
+  })
+
+  fastify.get('/collector-checks', {
+    preHandler: readAuth,
+    schema: {
+      tags: ['sandboxes'],
+      summary: 'Latest drift collector check per configuration type for this tenant',
+      response: {
+        200: {
+          type: 'array',
+          items: {
+            type: 'object',
+            properties: { key: { type: 'string' }, at: { type: 'string' }, source: { type: 'string' }, state: { type: 'string' } },
+            required: ['key', 'at', 'source', 'state'],
+          },
+        },
+        401: errorSchema, 403: errorSchema, 404: errorSchema,
+      },
+    },
+    handler: sandboxController.collectorChecks,
+  })
+
   // Create a sandbox
   fastify.post('/', {
     preHandler: writeAuth,
@@ -348,6 +410,30 @@ export async function sandboxRoutes(fastify: FastifyInstance) {
       },
     },
     handler: sandboxController.syncFiles,
+  })
+
+  fastify.get('/:id/targets', {
+    preHandler: writeAuth,
+    schema: {
+      tags: ['sandboxes'],
+      summary: 'List compatible sandbox targets',
+      params: sandboxIdParamsSchema,
+      response: {
+        200: {
+          type: 'array',
+          items: {
+            type: 'object',
+            properties: {
+              id: { type: 'string' },
+              hostname: { type: 'string' },
+              port: { type: 'string' },
+              configTypeIds: { type: 'array', items: { type: 'string' } },
+            },
+          },
+        },
+      },
+    },
+    handler: sandboxController.targets,
   })
 
   // Run a synced pipeline handler in the isolated sandbox runner

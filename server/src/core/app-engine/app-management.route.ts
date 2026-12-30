@@ -1,3 +1,6 @@
+import { registerInventory } from '../../module/okta-connector/inventory'
+import { hasAppPermission } from './app-route-registrar'
+import { loadRelationships } from '../pipeline-engine/relationships'
 // ========================================================================
 // App Management Routes
 //
@@ -28,7 +31,7 @@ import { vetApp, type VetResult } from './app-vetting.service'
 import { buildAppVersionInfo, compareVersions, extractChangelogSection } from './app-version'
 import { recordAuditEvent } from '../../lib/audit-event'
 import { resolvePermissionSnapshotForUser, snapshotGrants } from '../../lib/permissions'
-import { decryptCredentialSecrets } from '../../module/credential/credential.service'
+import { resolveAppCredential, RenewalError, hasAutomaticRenewal } from '../../module/okta-connector/renewal'
 import { resolveConnectionForConfigType } from '../pipeline-engine/connection-resolver'
 import type { AppPageDeclaration } from '../../../../shared/types/app'
 
@@ -122,6 +125,23 @@ function isTrustedCatalogPackage(buffer: Buffer, catalogEntry?: MarketplaceEntry
 }
 
 export async function appManagementRoutes(fastify: FastifyInstance) {
+  registerInventory(fastify)
+  fastify.get('/:appId/relationships', {
+    preHandler: [verifyAuthOrApiKey, hasPermission('configuration-canvas', 'read')],
+    handler: async (request: FastifyRequest<{ Params: { appId: string }; Querystring: { environmentId?: string } }>, reply: FastifyReply) => {
+      const customerId = request.user?.customerId
+      const {appId} = request.params
+      const {environmentId} = request.query
+      if (!customerId) return reply.status(401).send({error:'Authentication required'})
+      if (!environmentId || typeof environmentId!=='string') return reply.status(400).send({error:'Select an environment.'})
+      const installation = await prisma.appInstallation.findFirst({where:{customerId,app:{appId},enabled:true},select:{appId:true}})
+      if (!installation || !await prisma.tag.findFirst({where:{id:environmentId,customerId},select:{id:true}}))
+        return reply.status(404).send({error:'App or environment unavailable.'})
+      await hasAppPermission(installation.appId,'configuration-canvas','read')(request,reply)
+      if(reply.sent)return
+      return reply.send((await loadRelationships(prisma,customerId,appId,environmentId)).graph)
+    },
+  })
   // GET /:appId/client.mjs — the app's client page bundle (browser ESM).
   // Registered here so it shares the /api/apps prefix; see the module for
   // why it is deliberately unauthenticated and schema-less.
@@ -333,6 +353,7 @@ export async function appManagementRoutes(fastify: FastifyInstance) {
                     properties: {
                       provider: { type: 'string' },
                       label: { type: 'string' },
+                      description: { type: 'string' },
                       brokered: { type: 'boolean' },
                       requiredSettings: { type: 'array', items: { type: 'string' } },
                     },
@@ -398,6 +419,7 @@ export async function appManagementRoutes(fastify: FastifyInstance) {
                   onboarding: {
                     provider: manifest.connection.onboarding.provider,
                     label: manifest.connection.onboarding.label,
+                    description: manifest.connection.onboarding.description,
                     brokered: manifest.connection.onboarding.params?.brokered ?? false,
                     requiredSettings: manifest.connection.onboarding.params?.requiredSettings ?? [],
                   },
@@ -912,7 +934,7 @@ export async function appManagementRoutes(fastify: FastifyInstance) {
   // test handler report "not supported".
   // ------------------------------------------------------------------
   fastify.post('/:appId/connections/:credentialId/test', {
-    preHandler: [verifyAuthOrApiKey, hasPermission('apps', 'read')],
+    preHandler: [verifyAuthOrApiKey, hasPermission('apps', 'write')],
     handler: async (
       request: FastifyRequest<{ Params: { appId: string; credentialId: string } }>,
       reply: FastifyReply,
@@ -929,12 +951,23 @@ export async function appManagementRoutes(fastify: FastifyInstance) {
       }
 
       // Scope the credential to the caller's tenant.
-      const raw = await prisma.credential.findFirst({ where: { id: credentialId, customerId } })
+      const raw = await prisma.credential.findFirst({
+        where: {
+          id: credentialId, customerId,
+          ...(appId === 'okta-identity' ? { tool: {name:'Okta'} } : { NOT: {tool: {name:'Okta'}} }),
+        },
+      })
       if (!raw) {
         return reply.status(404).send({ error: 'Connection not found' })
       }
 
-      const credential = decryptCredentialSecrets(raw)
+      let credential
+      try {
+        credential = await resolveAppCredential(raw)
+      } catch (err) {
+        if (err instanceof RenewalError) return reply.send({ ok: false, message: err.message })
+        throw err
+      }
       const installation = await prisma.appInstallation.findFirst({
         where: { app: { appId }, customerId, enabled: true },
       })
@@ -950,6 +983,31 @@ export async function appManagementRoutes(fastify: FastifyInstance) {
         typeof testBody.endpoint === 'string' && testBody.endpoint.trim().length > 0
           ? testBody.endpoint.trim()
           : null
+
+      if (overrideEndpoint && appId === 'okta-identity') {
+        try {
+          const endpoint = new URL(overrideEndpoint.includes('://') ? overrideEndpoint : 'https://' + overrideEndpoint)
+          if (endpoint.protocol !== 'https:' || endpoint.username || endpoint.password ||
+              !raw.endpoint || new URL(raw.endpoint.includes('://') ? raw.endpoint : 'https://' + raw.endpoint).origin !== endpoint.origin) throw Error()
+        } catch {
+          return reply.status(400).send({ error: 'Test against the Okta organization registered on this connection.' })
+        }
+      }
+      if (overrideEndpoint) {
+        let host: string
+        try {
+          const url = new URL(overrideEndpoint.includes('://') ? overrideEndpoint : 'https://' + overrideEndpoint)
+          if (url.username || url.password || !['https:', 'http:'].includes(url.protocol)) throw Error()
+          host = url.hostname
+        } catch {
+          return reply.status(400).send({ error: 'Invalid endpoint override.' })
+        }
+        const registered = await prisma.component.findFirst({
+          where: { customerId, toolId: raw.toolId, hostname: { equals: host, mode: 'insensitive' } },
+          select: { id: true },
+        })
+        if (!registered) return reply.status(400).send({ error: 'Use a registered component for this connection.' })
+      }
 
       const context = {
         appId,
@@ -980,6 +1038,9 @@ export async function appManagementRoutes(fastify: FastifyInstance) {
         const result = await registry.testConnection(appId, context)
         if (result === null) {
           return reply.send({ ok: false, message: 'Connection testing is not supported by this app.' })
+        }
+        if (appId === 'okta-identity' && result.ok && hasAutomaticRenewal(raw, credential)) {
+          return reply.send({ ...result, details: [...(result.details ?? []), 'Automatic renewal enabled · Read-only'] })
         }
         return reply.send(result)
       } catch (err) {
@@ -1062,7 +1123,7 @@ export async function appManagementRoutes(fastify: FastifyInstance) {
         return reply.send({ options: [] })
       }
 
-      const { component, credential } = await resolveConnectionForConfigType(customerId, appId, configTypeId)
+      const { component, credential } = await resolveConnectionForConfigType(customerId, appId, configTypeId, { environmentId:request.query.environmentId })
       const installation = await prisma.appInstallation.findFirst({
         where: { app: { appId }, customerId, enabled: true },
       })
@@ -1127,7 +1188,7 @@ export async function appManagementRoutes(fastify: FastifyInstance) {
         if (!raw) {
           return reply.status(404).send({ error: 'Connection not found' })
         }
-        const dec = decryptCredentialSecrets(raw)
+        const dec = await resolveAppCredential(raw)
         endpoint = raw.endpoint ?? null
         credential = {
           id: dec.id,

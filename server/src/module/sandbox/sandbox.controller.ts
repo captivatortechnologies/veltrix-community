@@ -1,3 +1,7 @@
+import { collectorReadiness } from '../../core/pipeline-engine/collector-readiness'
+import { collectorRuntime } from '../../core/pipeline-engine/collector-runtime'
+import prisma from '../../db'
+import { latestCollectorChecks } from '../../core/pipeline-engine/collector-checks'
 // ========================================================================
 // Sandbox Controller
 //
@@ -53,6 +57,17 @@ function sendError(reply: FastifyReply, error: unknown, fallbackMessage: string)
 }
 
 export const sandboxController = {
+  collectorRuntime: async (request: FastifyRequest, reply: FastifyReply) => {
+    const readiness = await collectorReadiness(prisma, getCustomerId(request)).catch(() => undefined)
+    reply.header('Cache-Control', 'no-store').send({ ...collectorRuntime(), readiness })
+  },
+  collectorChecks: async (request: FastifyRequest, reply: FastifyReply) => {
+    try {
+      reply.header('Cache-Control', 'no-store').send(await latestCollectorChecks(prisma, getCustomerId(request)))
+    } catch (error) {
+      sendError(reply, error, 'Failed to load collector checks')
+    }
+  },
   create: async (request: FastifyRequest, reply: FastifyReply) => {
     try {
       const customerId = getCustomerId(request)
@@ -256,6 +271,16 @@ export const sandboxController = {
       reply.send(result)
     } catch (error) {
       sendError(reply, error, 'Failed to ingest sandbox files')
+    }
+  },
+
+  targets: async (request: FastifyRequest, reply: FastifyReply) => {
+    try {
+      const { id } = request.params as { id: string }
+      const sandbox = await sandboxService.getSandbox(id, getCustomerId(request))
+      reply.send(await runService.listTargets(sandbox))
+    } catch (error) {
+      sendError(reply, error, 'Failed to list sandbox targets')
     }
   },
 

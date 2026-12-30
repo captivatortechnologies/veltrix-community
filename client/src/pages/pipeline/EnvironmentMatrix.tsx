@@ -1,5 +1,4 @@
 import React, { useState, useEffect } from 'react'
-import { Link } from 'react-router-dom'
 import {
   Grid3X3,
   RefreshCw,
@@ -9,9 +8,10 @@ import {
   Pause,
   ArrowRightCircle,
   Minus,
-  AlertTriangle,
   Loader2,
 } from 'lucide-react'
+import { Link } from 'react-router-dom'
+import { DeploymentStatusBadge } from '../../components/shared/Pipeline'
 import PipelineNav from './PipelineNav'
 import {
   PipelineStatusBadge,
@@ -21,17 +21,8 @@ import type {
   EnvironmentMatrixResponse,
   DeploymentStatus,
 } from '../../components/shared/Pipeline'
-
-const statusIcon: Record<DeploymentStatus, React.ReactNode> = {
-  QUEUED: <Clock className="w-4 h-4 text-gray-400" />,
-  IN_PROGRESS: <Loader2 className="w-4 h-4 text-amber-600 animate-spin" />,
-  HEALTH_CHECKING: <Loader2 className="w-4 h-4 text-yellow-500 animate-spin" />,
-  PAUSED: <Pause className="w-4 h-4 text-yellow-500" />,
-  SUCCEEDED: <CheckCircle2 className="w-4 h-4 text-emerald-500" />,
-  FAILED: <XCircle className="w-4 h-4 text-red-500" />,
-  ROLLING_BACK: <ArrowRightCircle className="w-4 h-4 text-amber-600" />,
-  ROLLED_BACK: <AlertTriangle className="w-4 h-4 text-amber-600" />,
-}
+import { Spinner } from '../../components/shared/Spinner'
+import { DataState, PageHeader } from './PipelineLayout'
 
 const EnvironmentMatrix: React.FC = () => {
   const [data, setData] = useState<EnvironmentMatrixResponse | null>(null)
@@ -66,98 +57,82 @@ const EnvironmentMatrix: React.FC = () => {
     )
   })
 
-  if (error) {
-    return (
-      <div className="p-6">
-        <div className="bg-red-50 dark:bg-red-900/20 border border-red-200 dark:border-red-800 rounded-lg p-4 text-red-700 dark:text-red-300">
-          {error}
-        </div>
-      </div>
-    )
-  }
-
   return (
     <div className="space-y-6">
       <PipelineNav />
-      {/* Header */}
-      <div className="flex items-center justify-between">
-        <div className="flex items-center gap-3">
-          <Grid3X3 className="w-7 h-7 text-amber-700 dark:text-amber-400" />
-          <div>
-            <h1 className="text-2xl font-bold text-gray-900 dark:text-white">
-              Environment Matrix
-            </h1>
-            <p className="text-sm text-gray-500 dark:text-gray-400">
-              What&apos;s deployed where across all environments
-            </p>
-          </div>
-        </div>
-        <div className="flex items-center gap-3">
-          <input
-            type="text"
-            placeholder="Filter canvases..."
-            value={filter}
-            onChange={(e) => setFilter(e.target.value)}
-            className="px-3 py-2 text-sm border border-gray-300 dark:border-gray-600 rounded-lg bg-white dark:bg-gray-800 text-gray-900 dark:text-gray-100 placeholder-gray-400 focus:ring-2 focus:ring-amber-500 focus:border-transparent"
-          />
-          <button
-            onClick={fetchData}
-            disabled={loading}
-            className="flex items-center gap-2 px-3 py-2 text-sm text-gray-600 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-gray-700 rounded-lg transition-colors"
-          >
-            <RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin' : ''}`} />
-            Refresh
-          </button>
-        </div>
-      </div>
+      <PageHeader
+        icon={<Grid3X3 className="w-7 h-7" />}
+        title="Deployment matrix"
+        description="What's deployed where across all environments"
+        actions={
+          <>
+            <input
+              type="text"
+              placeholder="Filter canvases..."
+              aria-label="Filter canvases"
+              value={filter}
+              onChange={(e) => setFilter(e.target.value)}
+              className="min-w-0 w-full sm:w-auto px-3 py-2 text-sm border border-border rounded-lg bg-surface-raised text-content-primary placeholder-content-tertiary focus:ring-2 focus:ring-focus focus:border-transparent"
+            />
+            <button
+              onClick={fetchData}
+              disabled={loading}
+              className="flex items-center gap-2 px-3 py-2 text-sm text-content-secondary hover:bg-surface-hover rounded-lg transition-colors"
+            >
+              {loading ? <Spinner size="sm" /> : <RefreshCw className="w-4 h-4" aria-hidden="true" />}
+              Refresh
+            </button>
+          </>
+        }
+      />
 
       {/* Matrix Table */}
-      {loading && !data ? (
-        <div className="flex items-center justify-center h-64">
-          <Loader2 className="w-8 h-8 text-amber-600 animate-spin" />
-        </div>
+      {error ? (
+        <DataState
+          status="error"
+          error={error}
+          errorTitle="Environment matrix unavailable"
+          onRetry={() => void fetchData()}
+        />
+      ) : loading && !data ? (
+        <DataState status="loading" loadingLabel="Loading environment matrix" skeletonRows={5} />
       ) : data && data.environments.length > 0 && filteredMatrix ? (
-        <div className="bg-white dark:bg-gray-800 rounded-lg border border-gray-200 dark:border-gray-700 overflow-x-auto">
-          <table className="w-full text-sm">
-            <thead>
-              <tr className="border-b border-gray-200 dark:border-gray-700">
-                <th className="text-left px-4 py-3 font-semibold text-gray-900 dark:text-white sticky left-0 bg-white dark:bg-gray-800 z-10 min-w-[240px]">
+        <div className="bg-surface-raised rounded-lg border border-border overflow-x-auto">
+          <table className="block w-full text-sm sm:table">
+            <thead className="max-sm:sr-only">
+              <tr className="border-b border-border">
+                <th className="text-left px-4 py-3 font-semibold text-content-primary sticky left-0 bg-surface-raised z-10 min-w-[240px]">
                   Configuration Canvas
                 </th>
                 {data.environments.map((env) => (
                   <th
                     key={env.id}
-                    className="text-center px-4 py-3 font-semibold text-gray-900 dark:text-white min-w-[150px]"
+                    className="text-center px-4 py-3 font-semibold text-content-primary min-w-[150px]"
                   >
                     {env.name}
                   </th>
                 ))}
               </tr>
             </thead>
-            <tbody className="divide-y divide-gray-100 dark:divide-gray-700">
+            <tbody className="block divide-y divide-border sm:table-row-group">
               {filteredMatrix.length === 0 ? (
                 <tr>
                   <td
                     colSpan={data.environments.length + 1}
-                    className="px-4 py-8 text-center text-gray-500 dark:text-gray-400"
+                    className="px-4 py-8 text-center text-content-secondary"
                   >
                     No canvases match your filter
                   </td>
                 </tr>
               ) : (
                 filteredMatrix.map((row) => (
-                  <tr key={row.canvas.id} className="hover:bg-gray-50 dark:hover:bg-gray-750">
+                  <tr key={row.canvas.id} className="block hover:bg-surface-hover sm:table-row">
                     {/* Canvas info column */}
-                    <td className="px-4 py-3 sticky left-0 bg-white dark:bg-gray-800 z-10">
+                    <td className="block px-4 py-3 bg-surface sm:table-cell sm:sticky left-0 sm:bg-surface-raised z-10 [overflow-wrap:anywhere]">
                       <div className="flex flex-col gap-1">
-                        <Link
-                          to={`/tools-integration`}
-                          className="font-medium text-amber-700 dark:text-amber-400 hover:underline"
-                        >
-                          {row.canvas.name}
-                        </Link>
+                        <span className="font-medium text-content-primary">{row.canvas.name}</span>
                         <div className="flex items-center gap-2">
-                          <span className="text-xs text-gray-500 dark:text-gray-400">
+                          <span className="text-xs text-content-secondary">
                             {row.canvas.toolType} / {row.canvas.entityType}
                           </span>
                           <PipelineStatusBadge status={row.canvas.status} size="sm" />
@@ -167,12 +142,19 @@ const EnvironmentMatrix: React.FC = () => {
 
                     {/* Environment cells */}
                     {row.environments.map((env) => (
-                      <td key={env.environmentId} className="px-4 py-3 text-center">
+                      <td key={env.environmentId} className="flex items-center justify-between gap-3 border-t border-border px-4 py-3 text-center sm:table-cell sm:border-0">
+                        <span className="text-left font-medium sm:hidden [overflow-wrap:anywhere]">{env.environmentName}</span>
                         {env.deployment ? (
-                          <MatrixCell deployment={env.deployment} />
+                          <Link
+                            to={`/pipeline?deploymentId=${encodeURIComponent(env.deployment.id)}`}
+                            aria-label={`View deployment of ${row.canvas.name} in ${env.environmentName}, ${env.deployment.status.replace(/_/g, ' ')}`}
+                            className="block rounded-lg hover:bg-surface-hover focus-visible:ring-2 focus-visible:ring-primary"
+                          >
+                            <MatrixCell deployment={env.deployment} />
+                          </Link>
                         ) : (
                           <div className="flex items-center justify-center">
-                            <Minus className="w-4 h-4 text-gray-300 dark:text-gray-600" />
+                            <Minus className="w-4 h-4 text-content-disabled" /><span className="sr-only">Not deployed</span>
                           </div>
                         )}
                       </td>
@@ -184,39 +166,39 @@ const EnvironmentMatrix: React.FC = () => {
           </table>
         </div>
       ) : (
-        <div className="bg-gray-50 dark:bg-gray-800/50 border border-gray-200 dark:border-gray-700 rounded-lg p-8 text-center">
-          <Grid3X3 className="w-10 h-10 text-gray-400 mx-auto mb-3" />
-          <p className="text-gray-600 dark:text-gray-400 font-medium">No deployment data yet</p>
-          <p className="text-sm text-gray-500 dark:text-gray-500 mt-1">
+        <div className="bg-surface border border-border rounded-lg p-8 text-center">
+          <Grid3X3 className="w-10 h-10 text-content-secondary mx-auto mb-3" />
+          <p className="text-content-secondary font-medium">No deployment data yet</p>
+          <p className="text-sm text-content-secondary mt-1">
             Deploy configuration canvases to see the environment matrix
           </p>
         </div>
       )}
 
       {/* Legend */}
-      <div className="bg-white dark:bg-gray-800 rounded-lg border border-gray-200 dark:border-gray-700 p-4">
-        <h3 className="text-sm font-medium text-gray-500 dark:text-gray-400 mb-3">Legend</h3>
-        <div className="flex flex-wrap gap-4 text-xs text-gray-600 dark:text-gray-400">
+      <div className="bg-surface-raised rounded-lg border border-border p-4">
+        <h3 className="text-sm font-medium text-content-secondary mb-3">Legend</h3>
+        <div className="flex flex-wrap gap-4 text-xs text-content-secondary">
           <span className="flex items-center gap-1.5">
-            <CheckCircle2 className="w-3.5 h-3.5 text-emerald-500" /> Succeeded
+            <CheckCircle2 className="w-3.5 h-3.5 text-success" /> Succeeded
           </span>
           <span className="flex items-center gap-1.5">
-            <Loader2 className="w-3.5 h-3.5 text-amber-600" /> In Progress
+            <Loader2 className="w-3.5 h-3.5 text-amber-800 dark:text-amber-400" /> In Progress
           </span>
           <span className="flex items-center gap-1.5">
-            <Pause className="w-3.5 h-3.5 text-yellow-500" /> Paused
+            <Pause className="w-3.5 h-3.5 text-warning" /> Paused
           </span>
           <span className="flex items-center gap-1.5">
-            <XCircle className="w-3.5 h-3.5 text-red-500" /> Failed
+            <XCircle className="w-3.5 h-3.5 text-danger" /> Failed
           </span>
           <span className="flex items-center gap-1.5">
-            <ArrowRightCircle className="w-3.5 h-3.5 text-amber-600" /> Rolling Back
+            <ArrowRightCircle className="w-3.5 h-3.5 text-warning" /> Rolling Back
           </span>
           <span className="flex items-center gap-1.5">
-            <Clock className="w-3.5 h-3.5 text-gray-400" /> Queued
+            <Clock className="w-3.5 h-3.5 text-content-secondary" /> Queued
           </span>
           <span className="flex items-center gap-1.5">
-            <Minus className="w-3.5 h-3.5 text-gray-300" /> Not Deployed
+            <Minus className="w-3.5 h-3.5 text-content-disabled" /> Not Deployed
           </span>
         </div>
       </div>
@@ -234,7 +216,6 @@ interface MatrixCellProps {
     completedAt: string | null
   }
 }
-
 import type { DeploymentStrategy } from '../../components/shared/Pipeline'
 
 const MatrixCell: React.FC<MatrixCellProps> = ({ deployment }) => {
@@ -249,30 +230,25 @@ const MatrixCell: React.FC<MatrixCellProps> = ({ deployment }) => {
   }
 
   return (
-    <div className="flex flex-col items-center gap-1">
-      <div className="flex items-center gap-1.5">
-        {statusIcon[deployment.status]}
-        <span className="text-xs font-medium text-gray-700 dark:text-gray-300">
-          {deployment.status === 'SUCCEEDED' ? 'Live' : deployment.status.replace(/_/g, ' ')}
-        </span>
-      </div>
-      <div className="flex items-center gap-2 text-[10px] text-gray-400 dark:text-gray-500">
+    <div className="flex flex-col items-end sm:items-center gap-1">
+      <DeploymentStatusBadge status={deployment.status} />
+      <div className="flex items-center gap-2 text-[10px] text-content-secondary">
         <span>{deployment.strategy}</span>
         {deployment.healthScore !== null && (
           <span
             className={
               deployment.healthScore >= 90
-                ? 'text-emerald-500'
+                ? 'text-success'
                 : deployment.healthScore >= 70
-                  ? 'text-yellow-500'
-                  : 'text-red-500'
+                  ? 'text-warning'
+                  : 'text-danger'
             }
           >
             {deployment.healthScore}%
           </span>
         )}
       </div>
-      <span className="text-[10px] text-gray-400 dark:text-gray-500">
+      <span className="text-[10px] text-content-secondary">
         {timeAgo(deployment.completedAt || deployment.startedAt)}
       </span>
     </div>

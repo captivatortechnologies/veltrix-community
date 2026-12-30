@@ -1,3 +1,4 @@
+import { OktaFieldTools } from './OktaFieldTools'
 import React from 'react';
 import { FieldInputProps } from '../../types';
 
@@ -13,6 +14,8 @@ export const TextareaField: React.FC<FieldInputProps<string>> = ({
   className = '',
 }) => {
   return (
+    <>
+    {!disabled && <OktaFieldTools fieldKey={field.key} value={value ?? ''} onChange={onChange}/>}
     <textarea
       value={value ?? ''}
       onChange={(e) => onChange(e.target.value)}
@@ -35,6 +38,7 @@ export const TextareaField: React.FC<FieldInputProps<string>> = ({
         ${className}
       `}
     />
+    </>
   );
 };
 

@@ -56,7 +56,7 @@ function buildMockDb() {
     },
     appPermissionDefinition: { upsert: jest.fn().mockResolvedValue({}) },
     appSettingDefinition: { upsert: jest.fn().mockResolvedValue({}) },
-    appConfigurationType: { upsert: jest.fn().mockResolvedValue({}) },
+    appConfigurationType: { upsert: jest.fn().mockResolvedValue({}), deleteMany: jest.fn().mockResolvedValue({count:0}) },
     appInstallation: { upsert: jest.fn().mockResolvedValue({}) },
     tool: {
       upsert: jest.fn().mockResolvedValue({ id: 'tool-uuid-1', name: 'CrowdStrike EDR' }),
@@ -106,6 +106,23 @@ describe('AppRegistry app -> Tool link', () => {
           }),
         }),
       )
+    })
+
+    it('removes only obsolete type metadata belonging to the refreshed app', async () => {
+      const db = buildMockDb()
+      const manifest = buildManifest()
+      manifest.pipeline.configurationTypes = [
+        {id:'groups',name:'Groups',canvasTemplate:'group.yaml',defaultConfig:'new.yaml',
+         targets:{componentTypes:['cloud'],requiresCredential:true,requiresConnectivity:true}} as any,
+      ]
+      mockParseManifest.mockReturnValue(manifest)
+      await new AppRegistry(db as any, '/fake/apps').install('crowdstrike-edr')
+      expect(db.appConfigurationType.deleteMany).toHaveBeenCalledWith({
+        where: { appId: 'app-uuid-1', configTypeId: { notIn: ['groups'] } },
+      })
+      expect(db.appConfigurationType.upsert).toHaveBeenCalledWith(expect.objectContaining({
+        update: expect.objectContaining({defaultPath:'new.yaml',requiresCred:true,requiresConnect:true}),
+      }))
     })
 
     it('still upserts the App record (Tool link is additive)', async () => {

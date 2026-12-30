@@ -16,13 +16,15 @@ export type ConfigActionType =
   | 'APPROVED'
   | 'REJECTED'
   | 'DEPLOYED'
-  | 'REVERTED';
+  | 'REVERTED'
+  | 'RESTORED';
 
 export type DeployState =
   | 'pending_approval'
   | 'approved'
   | 'rejected'
   | 'deployed'
+  | 'failed'
   | 'draft';
 
 export type DiffChangeType = 'added' | 'removed' | 'modified' | 'unchanged';
@@ -146,6 +148,7 @@ export interface VersionControlPanelProps {
   showApprovals?: boolean;
   showTimeline?: boolean;
   showFilters?: boolean;
+  compactFilters?: boolean;
   showCompare?: boolean;
   showExport?: boolean;
   defaultTab?: 'history' | 'approvals';
@@ -242,6 +245,7 @@ export interface VersionCompareModalProps {
 }
 
 export interface VersionFiltersProps {
+  compact?: boolean;
   filters: VersionFilters;
   onFiltersChange: (filters: VersionFilters) => void;
   availableEntityTypes?: string[];
@@ -266,6 +270,8 @@ export interface VersionActionsProps {
 // ============================================================================
 
 export interface UseVersionControlReturn {
+  historyError?: Error | null;
+  approvalsError?: Error | null;
   history: VersionEntry[];
   pendingApprovals: VersionEntry[];
   isLoading: boolean;

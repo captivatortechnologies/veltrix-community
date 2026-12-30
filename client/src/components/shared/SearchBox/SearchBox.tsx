@@ -132,7 +132,7 @@ export const SearchBox: React.FC<SearchBoxProps> = ({
           disabled:bg-surface-sunken disabled:cursor-not-allowed disabled:text-content-disabled
           ${sizeStyles[size]}
           pl-10
-          ${showClear ? 'pr-10' : ''}
+          ${showClear ? 'pr-10 [&::-webkit-search-cancel-button]:appearance-none' : ''}
         `}
       />
 

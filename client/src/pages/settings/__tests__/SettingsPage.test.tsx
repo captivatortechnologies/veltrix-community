@@ -2,9 +2,22 @@ import React from 'react';
 import { render, screen } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { describe, it, expect } from 'vitest';
+import userEvent from '@testing-library/user-event';
 import SettingsPage from '../index';
 
 describe('SettingsPage', () => {
+  it('narrows the directory and clears the search with Escape', async () => {
+    const user = userEvent.setup();
+    render(<MemoryRouter><SettingsPage /></MemoryRouter>);
+    const search = screen.getByRole('searchbox', { name: 'Search settings' });
+    await user.type(search, 'ticket');
+    expect(screen.getByRole('heading', { name: 'Ticketing' })).toBeInTheDocument();
+    expect(screen.queryByRole('heading', { name: 'Access Control' })).toBeNull();
+    await user.keyboard('{Escape}');
+    expect(screen.getByRole('heading', { name: 'Access Control' })).toBeInTheDocument();
+    expect(search).toHaveFocus();
+  });
+
   it('renders a heading and links to every settings sub-page', () => {
     render(
       <MemoryRouter>

@@ -23,7 +23,7 @@ export const getApiKeys = async (): Promise<ApiKey[]> => {
     return response.data;
   } catch (error) {
     if (error instanceof Error) {
-      throw new Error(error.message);
+      throw error;
     }
     throw new Error('Failed to fetch API keys');
   }

@@ -1,5 +1,7 @@
 import { useState, useRef, useEffect } from 'react';
-import { Bell, User, Sun, Moon, ChevronDown, LogOut } from 'lucide-react';
+import { ReviewInbox } from './ReviewInbox';
+import { DriftNotificationBell } from './DriftNotificationBell';
+import { User, Sun, Moon, ChevronDown, LogOut } from 'lucide-react';
 import { useTheme } from '../../contexts/ThemeContext';
 import { isAuthenticated, logout, getUser } from '../../services/authService';
 import { useNavigate } from 'react-router-dom';
@@ -54,18 +56,17 @@ const Navbar = () => {
         
         {authenticated ? (
           <>
-            <button className="text-gray-300 hover:text-white">
-              <Bell className="h-5 w-5" />
-            </button>
+            <ReviewInbox key={getUser()?.id} />
+            <DriftNotificationBell />
             
             {/* User profile dropdown */}
             <div className="relative" ref={userMenuRef}>
               <button 
                 onClick={() => setIsUserMenuOpen(!isUserMenuOpen)}
-                className="text-gray-300 hover:text-white flex items-center"
+                aria-label="Account menu" className="text-gray-300 hover:text-white flex items-center"
               >
                 <User className="h-5 w-5" />
-                <span className="ml-2 text-sm">{getUser()?.name || 'User'}</span>
+                <span className="ml-2 hidden max-w-36 truncate text-sm sm:block">{getUser()?.name || 'User'}</span>
                 <ChevronDown className={`ml-1 h-4 w-4 transition-transform duration-200 ${isUserMenuOpen ? 'transform rotate-180' : ''}`} />
               </button>
               

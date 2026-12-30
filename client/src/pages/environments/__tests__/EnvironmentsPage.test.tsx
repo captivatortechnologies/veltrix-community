@@ -7,6 +7,9 @@ import { environmentsApi, type EnvironmentRecord, type OwnerOption } from '../en
 import { ToastProvider } from '../../../components/shared/Toast'
 import { ConfirmationDialogProvider } from '../../../components/shared/ConfirmationDialog'
 
+const hasPermission = vi.hoisted(() => vi.fn(() => true))
+vi.mock('../../../hooks/usePermissions', () => ({ usePermissions: () => ({ hasPermission }) }))
+
 vi.mock('../environmentsApi', () => ({
   environmentsApi: {
     list: vi.fn(),
@@ -83,12 +86,37 @@ function renderPage() {
 }
 
 beforeEach(() => {
+  hasPermission.mockReturnValue(true)
   vi.clearAllMocks()
   mockedApi.list.mockResolvedValue(environments)
   mockedApi.listUsers.mockResolvedValue(owners)
 })
 
 describe('EnvironmentsPage', () => {
+  it('filters by owner and restores all environments on Escape', async () => {
+    renderPage()
+    const user = userEvent.setup()
+    await user.type(await screen.findByRole('searchbox', { name: 'Search environments' }), 'lovelace')
+    expect(screen.getByText('prod')).toBeInTheDocument()
+    expect(screen.queryByText('dev')).toBeNull()
+    await user.keyboard('{Escape}')
+    expect(screen.getByText('dev')).toBeInTheDocument()
+  })
+
+  it('retries a failed load', async () => {
+    mockedApi.list.mockRejectedValueOnce(new Error('Temporarily unavailable'))
+    renderPage()
+    await userEvent.click(await screen.findByRole('button', { name: 'Retry' }))
+    expect(await screen.findByText('prod')).toBeInTheDocument()
+  })
+
+  it('hides write actions in read-only mode', async () => {
+    hasPermission.mockReturnValue(false)
+    renderPage()
+    expect(await screen.findByText('prod')).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /new environment|edit|delete/i })).toBeNull()
+  })
+
   it('renders the environments list from the API', async () => {
     renderPage()
 

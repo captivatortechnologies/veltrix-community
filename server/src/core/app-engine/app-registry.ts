@@ -156,10 +156,23 @@ export class AppRegistry {
           name: ct.name,
           description: ct.description,
           templatePath: ct.canvasTemplate,
+          defaultPath: ct.defaultConfig,
+          requiresCred: ct.targets.requiresCredential,
+          requiresConnect: ct.targets.requiresConnectivity,
           componentTypes: ct.targets.componentTypes,
         },
       })
     }
+
+    // Reconcile only the derived type catalog. A removed type must not
+    // remain discoverable when its handler and template no longer exist.
+    const activeTypeIds = manifest.pipeline.configurationTypes.map((ct) => ct.id)
+    await this.db.appConfigurationType.deleteMany({
+      where: {
+        appId: dbAppId,
+        ...(activeTypeIds.length ? { configTypeId: { notIn: activeTypeIds } } : {}),
+      },
+    })
 
     // Run database migrations if defined
     if (manifest.database?.migrations) {

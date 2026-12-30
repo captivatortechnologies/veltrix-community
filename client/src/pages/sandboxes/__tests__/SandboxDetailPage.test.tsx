@@ -34,6 +34,7 @@ vi.mock('../../../services/sandboxApi', async () => {
       deleteFile: vi.fn(),
       getClientBundleSource: vi.fn(),
       run: vi.fn(),
+      targets: vi.fn(async () => []),
       delete: vi.fn(),
     },
   }

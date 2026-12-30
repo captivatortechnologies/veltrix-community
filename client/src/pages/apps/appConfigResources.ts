@@ -100,6 +100,7 @@ export interface CanvasDeployResponse {
 }
 
 export interface DeploymentStatus {
+  healthScore?: number | null
   id: string
   status: string
   canvasId?: string
@@ -114,6 +115,9 @@ export interface DeploymentStatus {
 // Must match the server's DeploymentStatus enum: the SUCCESS terminal is
 // SUCCEEDED (NOT "DEPLOYED", which is a canvas status, not a deployment status).
 export const TERMINAL_DEPLOYMENT_STATUSES = ['SUCCEEDED', 'FAILED', 'ROLLED_BACK']
+
+export const isDeploymentSettled = (deployment: DeploymentStatus | null): deployment is DeploymentStatus =>
+  !!deployment && TERMINAL_DEPLOYMENT_STATUSES.includes(deployment.status)
 
 /** POST /api/pipeline/canvas/:id/validate — requires the canvas to be persisted. */
 export async function validateCanvas(canvasId: string): Promise<CanvasValidationResult> {
@@ -163,17 +167,26 @@ export async function getDeployment(deploymentId: string): Promise<DeploymentSta
  */
 export async function pollDeployment(
   deploymentId: string,
-  opts: { intervalMs?: number; maxAttempts?: number } = {},
+  opts: {
+    intervalMs?: number
+    maxAttempts?: number
+    signal?: AbortSignal
+    onStatus?: (status: DeploymentStatus | null) => void
+  } = {},
 ): Promise<DeploymentStatus | null> {
   const intervalMs = opts.intervalMs ?? 2000
   const maxAttempts = opts.maxAttempts ?? 30
   let last: DeploymentStatus | null = null
   for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
     try {
+      if (opts.signal?.aborted) return last
       last = await getDeployment(deploymentId)
+      if (opts.signal?.aborted) return last
+      opts.onStatus?.(last)
       if (TERMINAL_DEPLOYMENT_STATUSES.includes(last.status)) return last
     } catch {
-      // transient — keep polling
+      if (opts.signal?.aborted) return last
+      opts.onStatus?.(null)
     }
     await new Promise((resolve) => setTimeout(resolve, intervalMs))
   }
@@ -201,9 +214,21 @@ export interface DeploymentArtifacts {
 }
 
 export interface CanvasDeployment {
+  creationRollback?: string
+  canRemoveCreatedLinks?: boolean
+  canRemoveCreatedGroups?: boolean
+  healthScore?: number | null
+  canvasId?: string
+  previousDeploymentId?: string | null
+  environmentId?: string
+  environment?: { id: string; name: string }
+  triggeredBy?: { name?: string; email?: string } | null
+  startedAt?: string
+  strategy?: string
+  error?: string | null
   id: string
   status: string
-  completedAt?: string
+  completedAt?: string | null
   artifacts?: DeploymentArtifacts | null
 }
 
@@ -228,12 +253,6 @@ export async function getLatestDeployedResources(canvasId: string): Promise<Depl
   return latest?.artifacts?.resources ?? []
 }
 
-/** The most recent SUCCEEDED deployment for a canvas — what a rollback reverts. */
-export async function getLatestSucceededDeployment(canvasId: string): Promise<{ id: string; status: string } | null> {
-  const deployments = await getCanvasDeployments(canvasId, 20)
-  return deployments.find((d) => d.status === 'SUCCEEDED') ?? null
-}
-
 /** POST /api/pipeline/deployments/:id/rollback — revert a deployment; returns the rollback deployment's id. */
 export async function rollbackDeployment(deploymentId: string, reason: string): Promise<{ deploymentId: string }> {
   const res = await fetch(`${API_URL}/pipeline/deployments/${deploymentId}/rollback`, {
@@ -250,6 +269,7 @@ export async function rollbackDeployment(deploymentId: string, reason: string): 
 // ---------------------------------------------------------------------------
 
 export interface PlatformComponent {
+  tags?: Array<{ id: string }>
   id: string
   name?: string
   type?: string
@@ -258,18 +278,16 @@ export interface PlatformComponent {
 
 /** GET /api/components — all components for the tenant; callers filter by type. */
 export async function fetchComponents(): Promise<PlatformComponent[]> {
-  try {
-    const res = await fetch(`${API_URL}/components`, {
-      method: 'GET',
-      headers: authHeaders(),
-      credentials: 'include',
-    })
-    if (!res.ok) return []
-    const data = await res.json()
-    return Array.isArray(data) ? data : (data?.data ?? [])
-  } catch {
-    return []
-  }
+  const res = await fetch(`${API_URL}/components`, {
+    method: 'GET',
+    headers: authHeaders(),
+    credentials: 'include',
+  })
+  if (!res.ok) throw new Error('Could not load registered connections')
+  const data = await res.json()
+  const items = Array.isArray(data) ? data : data?.data
+  if (!Array.isArray(items)) throw new Error('Invalid connections response')
+  return items
 }
 
 // ---------------------------------------------------------------------------
@@ -283,17 +301,19 @@ export interface PlatformTag {
 }
 
 /** GET /api/tags — token-Bearer (NOT tagApi, which reads the wrong 'authToken'). */
-export async function fetchTags(): Promise<PlatformTag[]> {
+export async function fetchTags(strict = false): Promise<PlatformTag[]> {
   try {
     const res = await fetch(`${API_URL}/tags`, {
       method: 'GET',
       headers: authHeaders(),
       credentials: 'include',
     })
-    if (!res.ok) return []
-    const data = await res.json()
-    return Array.isArray(data) ? data : (data?.data ?? [])
-  } catch {
+    const data = await asJson<PlatformTag[] | { data: PlatformTag[] }>(res, 'fetch environments')
+    const tags = Array.isArray(data) ? data : data?.data
+    if (!Array.isArray(tags)) throw new Error('Invalid environment list')
+    return tags
+  } catch (error) {
+    if (strict) throw error
     return []
   }
 }
@@ -315,3 +335,52 @@ export async function fetchUsers(): Promise<PlatformUser[]> {
   const data = await asJson<PlatformUser[] | { data: PlatformUser[] }>(res, 'fetch users')
   return Array.isArray(data) ? data : (data?.data ?? [])
 }
+
+export type RelationshipNode={id:string;name:string;type:string;status:string;version?:number;deploymentId?:string}
+export type RelationshipGraph={nodes:RelationshipNode[];edges:Array<{from:string;to:string;field:string}>;order:string[];blocked:string[];conflicts:string[]}
+export async function fetchRelationships(appId:string, environmentId:string){
+ const response=await fetch(API_URL+'/apps/'+encodeURIComponent(appId)+'/relationships?'+new URLSearchParams({environmentId}),{headers:authHeaders(),credentials:'include'})
+ return asJson<RelationshipGraph>(response,'load relationships')
+}
+export type InventoryItem={id:string;label:string;status:string;saved:boolean;seed?:Record<string,unknown>}
+export async function fetchInventory(environmentId:string,kind:string,parentId:string){
+ const response=await fetch(API_URL+'/apps/okta-identity/inventory?'+new URLSearchParams({environmentId,kind,parentId}),{headers:authHeaders(),credentials:'include'})
+ return asJson<{items:InventoryItem[];componentId:string;partial:boolean}>(response,'read inventory')
+}
+
+export type PlanProgress = {
+  state: string
+  note?: string
+  outcomes: { id: string; state: string; run?: string; undo?: string }[]
+}
+async function pipelineRequest<T>(path: string, data?: unknown): Promise<T> {
+  const response = await fetch(API_URL + '/pipeline/' + path, {
+    credentials: 'include',
+    headers: data ? authHeaders(true, true) : authHeaders(),
+    ...(data ? { method: 'POST', body: JSON.stringify(data) } : {}),
+  })
+  return asJson<T>(response, 'check the pipeline')
+}
+export const startDeploymentPlan = (appId: string, environmentId: string, nodes: RelationshipNode[]) =>
+  pipelineRequest<{ id: string }>('plans', {
+    appId,
+    environmentId,
+    steps: nodes.map(({ id, version, deploymentId }) => ({ id, version, deploymentId })),
+  })
+export const readDeploymentPlan = (id: string, appId: string, environmentId: string) =>
+  pipelineRequest<PlanProgress>(
+    'plans/' + encodeURIComponent(id) + '?' + new URLSearchParams({ appId, environmentId }),
+  )
+export const checkOktaOrgs = (source: string, target: string) =>
+  pipelineRequest<{ shared: boolean; verified: boolean }>('okta/organization-check?' + new URLSearchParams({ source, target }))
+export const checkPromotion = (run: string, targetEnvironmentId: string) =>
+  pipelineRequest<{ version: number; groupNames?:string[];entityType?:string }>(
+    'deployments/' +
+      encodeURIComponent(run) +
+      '/promotion-check?' +
+      new URLSearchParams({ targetEnvironmentId }),
+  )
+export const promoteDeployment = (run: string, targetEnvironmentId: string) =>
+  pipelineRequest<{ deploymentId: string }>('deployments/' + encodeURIComponent(run) + '/promote', {
+    targetEnvironmentId,
+  })

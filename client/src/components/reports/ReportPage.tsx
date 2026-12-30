@@ -44,30 +44,14 @@ const ReportPage: React.FC<ReportPageProps> = ({
   actions
 }) => {
   return (
-    <div className="space-y-6">
-      <div className="flex justify-between items-center mb-6">
+    <div className="min-w-0 space-y-5">
+      <div className="flex flex-wrap items-center justify-between gap-3">
         <h2 className="text-xl font-semibold">{title}</h2>
-        
-        <div className="flex items-center space-x-4">
-          {actions && (
-            <div className="flex items-center">
-              {actions}
-            </div>
-          )}
-          
-          <div className="relative">
-            <div className="flex items-center">
-              <span className="text-sm text-gray-600 dark:text-gray-300 mr-2">Export:</span>
-              <ExportDropdown 
-                title={title}
-                data={exportData}
-                contentSelector={contentSelector}
-              />
-            </div>
-          </div>
+        <div className="ml-auto">
+          <ExportDropdown title={title} data={exportData} contentSelector={contentSelector} />
         </div>
       </div>
-      
+      {actions && <div className="min-w-0">{actions}</div>}
       {children}
     </div>
   );

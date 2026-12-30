@@ -1,5 +1,11 @@
+import {PlanConflict} from './deployment-plan'
+import { readJournal } from './rollback-journal'
+import { creationRollback, canRemoveCreatedLinks, canRemoveCreatedGroups, isCreatedGroupJournal } from './first-deployment-rollback'
+import { RecoveryConflict } from './deployment-recovery'
+import { canvasSearch } from './queue-filters'
 import { FastifyRequest, FastifyReply } from 'fastify'
 import prisma from '../../db'
+import { ACTIVE_DEPLOYMENT_STATUSES } from './deployment-statuses'
 import { loggerService } from '../../module/logger/logger.service'
 import { getPipelineService, getDriftDetector, getJobRunner } from '../platform-bootstrap'
 import { DRIFT_CANVAS_QUEUE } from './drift.jobs'
@@ -35,7 +41,7 @@ async function withComponents<T extends { componentId: string | null }>(
   }))
 }
 
-/** Drift records relevant to one canvas: same app + config type, in any env it was deployed to. */
+/** Only explicitly scoped incidents belong to a configuration. */
 async function driftRecordsForCanvas(customerId: string, canvasId: string) {
   const canvas = await prisma.configurationCanvas.findFirst({
     where: { id: canvasId, customerId },
@@ -43,20 +49,12 @@ async function driftRecordsForCanvas(customerId: string, canvasId: string) {
   })
   if (!canvas) return null
 
-  const envs = await prisma.deployment.findMany({
-    where: { canvasId, customerId, status: 'SUCCEEDED' },
-    distinct: ['environmentId'],
-    select: { environmentId: true },
-  })
-  const environmentIds = envs.map((e) => e.environmentId)
-  if (environmentIds.length === 0) return []
-
   const records = await prisma.driftRecord.findMany({
     where: {
       customerId,
+      canvasId,
       appId: canvas.toolType,
       configTypeId: canvas.entityType,
-      environmentId: { in: environmentIds },
     },
     orderBy: { detectedAt: 'desc' },
     include: { environment: { select: { id: true, name: true } } },
@@ -87,14 +85,56 @@ interface PromoteBody {
   targetEnvironmentId: string
 }
 
+export interface DeploymentQuery {
+  search?: string
+  environmentId?: string
+  scope: 'active' | 'failed' | 'paused'
+  days?: 7
+  page?: number
+  limit?: number
+}
+
 interface DriftQuery {
+  severity?: 'critical' | 'warning' | 'info'
   environmentId?: string
   isResolved?: boolean
   page?: number
   limit?: number
 }
 
+function listEnvironments(customerId: string) {
+  return prisma.tag.findMany({
+    where: { customerId },
+    select: { id: true, name: true },
+    orderBy: { name: 'asc' },
+  })
+}
+
+function recoveryHandler(action: 'retry' | 'resume') {
+  return async (request: FastifyRequest<{ Params: DeploymentIdParams }>, reply: FastifyReply) => {
+    const user = request.user
+    if (!user?.id || !user.customerId) return reply.status(401).send({ error: 'Authentication required' })
+    try {
+      const deploymentId = await getPipelineService().recoverDeployment(
+        request.params.deploymentId, user.customerId, user.id, action,
+      )
+      if (action === 'resume') return reply.send({ message: 'Deployment resumed' })
+      return reply.status(201).send({ deploymentId })
+    } catch (error) {
+      if (error instanceof RecoveryConflict) return reply.status(409).send({ error: error.message })
+      loggerService.error('Deployment recovery failed', error)
+      return reply.status(500).send({ error: 'Could not confirm recovery. Refresh the run to check its status.' })
+    }
+  }
+}
+
 export const pipelineController = {
+  getEnvironments: async (request: FastifyRequest, reply: FastifyReply) => {
+    const customerId = request.user?.customerId
+    if (!customerId) return reply.status(401).send({ error: 'Authentication required' })
+    return reply.send(await listEnvironments(customerId))
+  },
+
   validate: async (
     request: FastifyRequest<{ Params: IdParams }>,
     reply: FastifyReply,
@@ -186,32 +226,15 @@ export const pipelineController = {
     }
   },
 
-  resumeDeployment: async (
-    request: FastifyRequest<{ Params: DeploymentIdParams }>,
-    reply: FastifyReply,
-  ) => {
-    try {
-      if (!request.user?.id) {
-        return reply.status(401).send({ error: 'Authentication required' })
-      }
-
-      await getPipelineService().resumeDeployment(request.params.deploymentId, request.user.id)
-      reply.send({ message: 'Deployment resumed' })
-    } catch (error) {
-      loggerService.error('Error resuming deployment:', error)
-      if (error instanceof Error && error.message.includes('not paused')) {
-        return reply.status(400).send({ error: error.message })
-      }
-      reply.status(500).send({ error: 'Error resuming deployment' })
-    }
-  },
+  retryDeployment: recoveryHandler('retry'),
+  resumeDeployment: recoveryHandler('resume'),
 
   promote: async (
     request: FastifyRequest<{ Params: DeploymentIdParams; Body: PromoteBody }>,
     reply: FastifyReply,
   ) => {
     try {
-      if (!request.user?.id) {
+      if (!request.user?.id || !request.user.customerId) {
         return reply.status(401).send({ error: 'Authentication required' })
       }
 
@@ -219,12 +242,13 @@ export const pipelineController = {
         request.params.deploymentId,
         request.body.targetEnvironmentId,
         request.user.id,
+        request.user.customerId,
       )
 
       reply.status(201).send({ deploymentId })
     } catch (error) {
       loggerService.error('Error promoting deployment:', error)
-      if (error instanceof Error && error.message.includes('only promote succeeded')) {
+      if (error instanceof PlanConflict) {
         return reply.status(400).send({ error: error.message })
       }
       reply.status(500).send({ error: 'Error promoting deployment' })
@@ -236,7 +260,10 @@ export const pipelineController = {
     reply: FastifyReply,
   ) => {
     try {
-      const deployment = await getPipelineService().getDeploymentStatus(request.params.deploymentId)
+      const customerId = request.user?.customerId
+      if (!customerId) return reply.status(401).send({ error: 'Authentication required' })
+      const deployment = await getPipelineService().getDeploymentStatus(request.params.deploymentId, customerId)
+      if (!deployment) return reply.status(404).send({ error: 'Deployment not found' })
       reply.send(deployment)
     } catch (error) {
       loggerService.error('Error fetching deployment status:', error)
@@ -261,15 +288,60 @@ export const pipelineController = {
         orderBy: { startedAt: 'desc' },
         take: request.query.limit || 20,
         include: {
+          canvas: { select: { entityType: true } },
           environment: { select: { id: true, name: true } },
           triggeredBy: { select: { id: true, name: true, email: true } },
         },
       })
 
-      reply.send(deployments)
+      reply.send(deployments.map(run => {
+        const { canvas, rollbackData, ...summary } = run
+        return { ...summary, canRemoveCreatedGroups: canRemoveCreatedGroups(run), canRemoveCreatedLinks: canRemoveCreatedLinks(run), creationRollback: creationRollback(run) }
+      }))
     } catch (error) {
       loggerService.error('Error fetching deployments:', error)
       reply.status(500).send({ error: 'Error fetching deployments' })
+    }
+  },
+
+  listDeployments: async (
+    request: FastifyRequest<{ Querystring: DeploymentQuery }>,
+    reply: FastifyReply,
+  ) => {
+    const customerId = request.user?.customerId
+    if (!customerId) return reply.status(401).send({ error: 'Authentication required' })
+    const { scope, days, search, environmentId, page = 1, limit = 10 } = request.query
+    const statuses = {
+      active: ACTIVE_DEPLOYMENT_STATUSES,
+      failed: ['FAILED'],
+      paused: ['PAUSED'],
+    } as const
+    const where = {
+      customerId,
+      status: { in: [...statuses[scope]] },
+      ...(environmentId && { environmentId }),
+      ...(search?.trim() && { canvas: canvasSearch(search) }),
+      ...(days && scope === 'failed' && { startedAt: { gte: new Date(Date.now() - days * 86400000) } }),
+    }
+    try {
+      const [data, total] = await Promise.all([
+        prisma.deployment.findMany({
+          where,
+          orderBy: [{ startedAt: 'desc' }, { id: 'desc' }],
+          skip: (page - 1) * limit,
+          take: limit,
+          select: {
+            id: true, canvasId: true, startedAt: true, status: true,
+            canvas: { select: { name: true, toolType: true, entityType: true } },
+            environment: { select: { name: true } },
+          },
+        }),
+        prisma.deployment.count({ where }),
+      ])
+      return reply.send({ data, pagination: { page, limit, total, totalPages: Math.ceil(total / limit) } })
+    } catch (error) {
+      loggerService.error('Error listing pipeline deployments:', error)
+      return reply.status(500).send({ error: 'Could not load deployment attempts' })
     }
   },
 
@@ -299,26 +371,35 @@ export const pipelineController = {
         return reply.status(401).send({ error: 'Authentication required' })
       }
 
-      const { environmentId, isResolved, page = 1, limit = 20 } = request.query
+      const { environmentId, isResolved, severity, page = 1, limit = 20 } = request.query
 
       const where: Record<string, unknown> = { customerId: request.user.customerId }
       if (environmentId) where.environmentId = environmentId
       if (isResolved !== undefined) where.isResolved = isResolved
 
-      const [records, total] = await Promise.all([
+      // Count the entire status/environment scope, even when one severity is selected.
+      const [records, groups] = await Promise.all([
         prisma.driftRecord.findMany({
-          where,
-          orderBy: { detectedAt: 'desc' },
+          where: { ...where, severity },
+          orderBy: [{ detectedAt: 'desc' }, { id: 'desc' }],
           skip: (page - 1) * limit,
           take: limit,
           include: {
             environment: { select: { id: true, name: true } },
           },
         }),
-        prisma.driftRecord.count({ where }),
+        prisma.driftRecord.groupBy({ by: ['severity'], where, _count: { _all: true } }),
       ])
+      const counts = new Map(groups.map(g => [g.severity, g._count._all]))
+      const severityCounts = {
+        critical: counts.get('critical') ?? 0,
+        warning: counts.get('warning') ?? 0,
+        info: counts.get('info') ?? 0,
+      }
+      const total = severity ? severityCounts[severity] : groups.reduce((sum, g) => sum + g._count._all, 0)
 
       reply.send({
+        severityCounts,
         data: await withComponents(records),
         pagination: { page, limit, total, totalPages: Math.ceil(total / limit) },
       })
@@ -381,9 +462,20 @@ export const pipelineController = {
       // Surface the async check state so the client can poll "checking → done".
       const canvas = await prisma.configurationCanvas.findFirst({
         where: { id: canvasId, customerId },
-        select: { driftCheckState: true, lastDriftCheckAt: true },
+        select: { driftCheckState: true, lastDriftCheckAt: true, lastDriftCheckError: true },
       })
-      reply.send({ data: records, checkState: canvas?.driftCheckState ?? 'IDLE', lastDriftCheckAt: canvas?.lastDriftCheckAt ?? null })
+      const deployments = await prisma.deployment.findMany({
+        where: { customerId, canvasId, status: 'SUCCEEDED' },
+        orderBy: [{ completedAt: 'desc' }, { id: 'desc' }],
+        distinct: ['environmentId'],
+        select: { lastDriftCheckAt: true, lastDriftCheckError: true },
+      })
+      const verified = deployments.length > 0 && deployments.every(d => d.lastDriftCheckAt && !d.lastDriftCheckError)
+      const checkErrors = deployments.map(d => d.lastDriftCheckError).filter(Boolean)
+      reply.send({ data: records, checkState: canvas?.driftCheckState ?? 'IDLE',
+        lastDriftCheckAt: verified ? canvas?.lastDriftCheckAt ?? null : null,
+        lastDriftCheckError: checkErrors.length ? checkErrors.join('; ') : canvas?.lastDriftCheckError ?? null,
+      })
     } catch (error) {
       loggerService.error('Error fetching canvas drift:', error)
       reply.status(500).send({ error: 'Error fetching canvas drift' })
@@ -505,12 +597,7 @@ export const pipelineController = {
 
       const customerId = request.user.customerId
 
-      // Get all environment tags for this customer
-      const environments = await prisma.tag.findMany({
-        where: { customerId },
-        select: { id: true, name: true },
-        orderBy: { name: 'asc' },
-      })
+      const environments = await listEnvironments(customerId)
 
       // Get all canvases with their latest deployment per environment
       const canvases = await prisma.configurationCanvas.findMany({
@@ -596,15 +683,63 @@ export const pipelineController = {
         return reply.status(401).send({ error: 'Authentication required' })
       }
 
-      const record = await prisma.driftRecord.update({
-        where: { id: request.params.driftId },
-        data: {
-          isResolved: true,
-          resolvedAt: new Date(),
-          resolvedAction: request.body.action,
-        },
+      const where = { id: request.params.driftId, customerId: request.user.customerId }
+      const action = request.body.action
+      if (request.body.action === 'rolled_back') {
+        const tenantId = request.user.customerId
+        const operatorId = request.user.id
+        const resolved = await prisma.$transaction(async tx => {
+          const incident = await tx.driftRecord.findFirst({
+            where: { id: request.params.driftId, customerId: tenantId, isResolved: false },
+          })
+          if (!incident?.canvasId || !incident.componentId || incident.configTypeId !== 'groups') return null
+          const scope = { customerId: tenantId, canvasId: incident.canvasId, environmentId: incident.environmentId }
+          const latest = await tx.deployment.findFirst({
+            where: scope, orderBy: [{ startedAt: 'desc' }, { id: 'desc' }],
+          })
+          if (!latest?.previousDeploymentId || latest.status !== 'ROLLED_BACK' || !latest.completedAt ||
+              latest.startedAt < incident.detectedAt) return null
+          const source = await tx.deployment.findFirst({
+            where: { ...scope, id: latest.previousDeploymentId, status: 'ROLLED_BACK', appId: incident.appId },
+            include: { canvas: { select: { entityType: true } } },
+          })
+          if (!source?.completedAt || source.completedAt > incident.detectedAt ||
+              !isCreatedGroupJournal(source) || !readJournal(source.rollbackData)?.steps.some(step => step.componentId === incident.componentId)) return null
+          const resolvedAt = new Date()
+          const changed = await tx.driftRecord.updateMany({
+            where: { id: incident.id, customerId: tenantId, isResolved: false, detectedAt: incident.detectedAt },
+            data: { isResolved: true, resolvedAt, resolvedById: operatorId, resolvedAction: 'rolled_back' },
+          })
+          if (!changed.count) return null
+          return tx.driftRecord.findUnique({ where: { id: incident.id } })
+        }, { isolationLevel: 'Serializable' })
+        if (!resolved) return reply.status(409).send({ error: 'No matching completed first-deployment rollback. Refresh and check the deployment history.' })
+        return reply.send(resolved)
+      }
+      if (action === 'redeployed') {
+        const incident = await prisma.driftRecord.findUnique({ where })
+        if (!incident) return reply.status(404).send({ error: 'Drift record not found' })
+        if (!incident.canvasId) return reply.status(409).send({ error: 'This incident has no verified configuration. Run a fresh drift check.' })
+        try {
+          await getDriftDetector().verifyIncident(request.user.customerId, incident.canvasId, incident.environmentId)
+        } catch {
+          return reply.status(409).send({ error: 'Could not verify the correction. Check drift again.' })
+        }
+        const verified = await prisma.driftRecord.findUnique({ where })
+        if (!verified?.isResolved || verified.resolvedAction !== 'drift_cleared') {
+          return reply.status(409).send({ error: 'Drift is still present. Review the latest check.' })
+        }
+        return reply.send(verified)
+      }
+      // Record an acknowledgment without reopening or closing an incident.
+      await prisma.driftRecord.updateMany({
+        where: { ...where, isResolved: false },
+        data: action === 'acknowledged'
+          ? { resolvedAction: action }
+          : { isResolved: true, resolvedAt: new Date(), resolvedAction: action },
       })
-
+      const record = await prisma.driftRecord.findUnique({ where })
+      if (!record) return reply.status(404).send({ error: 'Drift record not found' })
       reply.send(record)
     } catch (error) {
       loggerService.error('Error resolving drift record:', error)

@@ -84,7 +84,8 @@ const ExportDropdown: React.FC<ExportDropdownProps> = ({ title, data, contentSel
   const handleExport = async (format: ExportFormat) => {
     try {
       setIsOpen(false);
-      
+      dropdownRef.current?.querySelector('button')?.focus();
+
       // Prepare export options
       const options: ExportOptions = {
         filename: title.replace(/\s+/g, '-').toLowerCase(),
@@ -119,10 +120,19 @@ const ExportDropdown: React.FC<ExportDropdownProps> = ({ title, data, contentSel
   }, []);
 
   return (
-    <div className="relative inline-block text-left" ref={dropdownRef}>
+    <div className="relative inline-block text-left" ref={dropdownRef}
+      onBlur={event => { if (!event.currentTarget.contains(event.relatedTarget)) setIsOpen(false); }}
+      onKeyDown={event => {
+        if (isOpen && event.key === 'Escape') {
+          event.preventDefault();
+          setIsOpen(false);
+          dropdownRef.current?.querySelector('button')?.focus();
+        }
+      }}>
       <div>
         <button
           type="button"
+          aria-expanded={isOpen}
           onClick={() => setIsOpen(!isOpen)}
           className="inline-flex justify-center items-center w-full rounded-md border border-gray-300 dark:border-gray-600 shadow-sm px-4 py-2 bg-white dark:bg-gray-700 text-sm font-medium text-gray-700 dark:text-gray-200 hover:bg-gray-50 dark:hover:bg-gray-600 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-amber-500 dark:focus:ring-offset-gray-800"
         >
@@ -135,13 +145,12 @@ const ExportDropdown: React.FC<ExportDropdownProps> = ({ title, data, contentSel
 
       {isOpen && (
         <div className="origin-top-right absolute right-0 mt-2 w-56 rounded-md shadow-lg bg-white dark:bg-gray-800 ring-1 ring-black dark:ring-gray-700 ring-opacity-5 z-10">
-          <div className="py-1" role="menu" aria-orientation="vertical" aria-labelledby="options-menu">
+          <div className="py-1" role="group" aria-label="Export formats">
             {exportFormats.map((option) => (
               <button
                 key={option.format}
                 onClick={() => handleExport(option.format)}
                 className="flex items-center w-full px-4 py-2 text-sm text-gray-700 dark:text-gray-200 hover:bg-gray-100 dark:hover:bg-gray-700"
-                role="menuitem"
               >
                 <span className="mr-3 text-gray-500 dark:text-gray-400">
                   {option.icon}

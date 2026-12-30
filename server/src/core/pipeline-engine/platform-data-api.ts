@@ -10,7 +10,9 @@
 import { PrismaClient, DeploymentStatus } from '@prisma/client'
 import type { PlatformDataApi, DeploymentSummary, ComponentRef } from './types'
 
-export function createPlatformDataApi(db: PrismaClient, customerId: string): PlatformDataApi {
+import { componentPayload } from './rollback-journal'
+
+export function createPlatformDataApi(db: PrismaClient, customerId: string, componentId?: string, environmentId?: string, hostname?: string): PlatformDataApi {
   return {
     async getLatestDeployment(
       canvasId: string,
@@ -20,6 +22,7 @@ export function createPlatformDataApi(db: PrismaClient, customerId: string): Pla
         where: {
           canvasId,
           customerId,
+          ...(environmentId ? { environmentId } : {}),
           ...(opts?.status ? { status: opts.status as DeploymentStatus } : {}),
         },
         orderBy: { completedAt: 'desc' },
@@ -40,7 +43,7 @@ export function createPlatformDataApi(db: PrismaClient, customerId: string): Pla
         environment: { id: deployment.environment.id, name: deployment.environment.name },
         // The app's own rollback/identity payload from that deploy, so a handler
         // can read the external ids it assigned per item and match by id next time.
-        rollbackData: deployment.rollbackData ?? undefined,
+        rollbackData: componentPayload(deployment.rollbackData, componentId, hostname),
       }
     },
 

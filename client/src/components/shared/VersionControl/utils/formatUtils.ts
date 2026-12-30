@@ -115,6 +115,7 @@ export function getActionLabel(action: ConfigActionType): string {
     REJECTED: 'Rejected',
     DEPLOYED: 'Deployed',
     REVERTED: 'Reverted',
+    RESTORED: 'Restored',
   };
   return labels[action] || action;
 }
@@ -131,6 +132,7 @@ export function getDeployStateLabel(state: DeployState | string | undefined): st
     approved: 'Approved',
     rejected: 'Rejected',
     deployed: 'Deployed',
+    failed: 'Deployment failed',
     draft: 'Draft',
   };
 
@@ -192,6 +194,13 @@ export const actionColors: ActionColorMap = {
     darkText: 'dark:text-yellow-300',
     icon: 'text-yellow-600 dark:text-yellow-400',
   },
+  RESTORED: {
+    bg: 'bg-blue-100',
+    text: 'text-blue-800',
+    darkBg: 'dark:bg-blue-900/30',
+    darkText: 'dark:text-blue-300',
+    icon: 'text-blue-600 dark:text-blue-400',
+  },
 };
 
 /**
@@ -219,6 +228,13 @@ export const deployStateColors: DeployStateColorMap = {
     darkText: 'dark:text-red-300',
     icon: 'text-red-600 dark:text-red-400',
   },
+  failed: {
+    bg: 'bg-red-100',
+    text: 'text-red-800',
+    darkBg: 'dark:bg-red-900/30',
+    darkText: 'dark:text-red-300',
+    icon: 'text-red-600 dark:text-red-400',
+  },
   deployed: {
     bg: 'bg-blue-100',
     text: 'text-blue-800',
@@ -240,6 +256,7 @@ export const deployStateColors: DeployStateColorMap = {
  */
 export function getActionColorClasses(action: ConfigActionType): string {
   const colors = actionColors[action];
+  if (!colors) return 'bg-surface text-content-secondary';
   return `${colors.bg} ${colors.text} ${colors.darkBg} ${colors.darkText}`;
 }
 
@@ -278,7 +295,7 @@ export function generateCommitMessage(entry: VersionEntry): string {
   switch (entry.action) {
     case 'CREATED':
       return `Created ${entry.entityType.toLowerCase()} "${entityName}"`;
-    case 'UPDATED':
+    case 'UPDATED': {
       const changedFields = entry.details.changedFields;
       if (changedFields && changedFields.length > 0) {
         const fieldList = changedFields.slice(0, 3).join(', ');
@@ -286,6 +303,7 @@ export function generateCommitMessage(entry: VersionEntry): string {
         return `Updated ${fieldList}${more} in "${entityName}"`;
       }
       return `Updated ${entry.entityType.toLowerCase()} "${entityName}"`;
+    }
     case 'DELETED':
       return `Deleted ${entry.entityType.toLowerCase()} "${entityName}"`;
     case 'APPROVED':
@@ -293,7 +311,9 @@ export function generateCommitMessage(entry: VersionEntry): string {
     case 'REJECTED':
       return `Rejected changes to "${entityName}"`;
     case 'DEPLOYED':
-      return `Deployed "${entityName}" to production`;
+      return entry.deployState === 'failed' ? `Deployment of "${entityName}" failed` : `Deployed "${entityName}"`;
+    case 'RESTORED':
+      return `Restored "${entityName}" from a saved version`;
     case 'REVERTED':
       return `Reverted "${entityName}" to previous version`;
     default:
